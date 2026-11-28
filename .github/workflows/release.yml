@@ -62,6 +62,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A release made by hand for this tag (for example with "Draft a new release") is kept, notes and all;
+          # the built files are attached to it, replacing any from an earlier run.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; attaching the sdist and wheel to it"
+            gh release upload "$TAG" dist/* --clobber
+            exit 0
+          fi
           flags=(--title "$TAG" --generate-notes --verify-tag)
           if [[ "$TAG" == *-* ]]; then
             flags+=(--prerelease)

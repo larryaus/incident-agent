@@ -189,7 +189,9 @@ CloudWatch is mocked with moto.
 
 The `Release` workflow runs the full CI on the tag, refuses a tag that is not on `main` or does not match
 `__version__`, builds the sdist and wheel, checks that the wheel installs and reports that version, and publishes a
-GitHub release with both files and notes generated from the merged pull requests.
+GitHub release with both files and notes generated from the merged pull requests. If a release for the tag
+already exists (made by hand on GitHub), the workflow attaches the files to it instead, so a failed run can be
+re-run safely.
 
 The wheel installs the `incident-agent` command only. The targets, runbooks and examples come from the repository
 (or the release's source archive): run the command from that directory, or point `INCIDENT_AGENT_TARGETS` at its
