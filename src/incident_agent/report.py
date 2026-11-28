@@ -139,6 +139,10 @@ def render_markdown(incident: Incident, report: RcaReport | None, *, model: str,
         if incident.resolved_at:
             lines.append(f"- **Resolved at {incident.resolved_at.isoformat()}**")
         lines.append("")
+    if incident.activity:
+        lines += ["## Activity", ""]
+        lines += [f"- {a.at.isoformat()}: {a.text}" for a in incident.activity]
+        lines.append("")
     if notes:
         lines += ["## Investigation notes", ""]
         lines += [f"- {n}" for n in notes]

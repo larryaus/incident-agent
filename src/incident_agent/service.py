@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -116,6 +116,7 @@ def investigate(
     incident: Incident,
 ) -> Path:
     incident.status = "investigating"
+    incident.investigated_at.append(runtime.clock.now())
     store.save(incident)
     try:
         investigation = investigator.investigate(incident, runtime.evidence)
@@ -146,15 +147,31 @@ def watch_cycle(
     incident = store.open_for(runtime.target.name)
 
     if incident is None:
-        if failing:
-            incident = store.open(runtime.target.name, failing, now)
-            notify(settings.webhook_url, f"🚨 {incident.id} opened [{incident.severity.value}]: {incident.title}")
-            if investigator is not None:
-                path = investigate(settings, store, investigator, runtime, incident)
-                summary = _summary_line(settings, incident)
-                notify(settings.webhook_url, f"🔎 {incident.id} investigated: {summary}\nReport: {path}")
-            else:
-                write_report(settings, incident, None)
+        if not failing:
+            return results
+        recent = store.recently_resolved(runtime.target.name, now, settings.cooldown_minutes)
+        if recent is not None:
+            _reopen(settings, store, recent, failing, now)
+            return results
+        incident = store.open(runtime.target.name, failing, now)
+        notify(settings.webhook_url, f"🚨 {incident.id} opened [{incident.severity.value}]: {incident.title}")
+        if investigator is None:
+            _write(settings, store, incident)
+            return results
+        blocked = investigation_blocked(settings, store, now)
+        if blocked:
+            store.note(
+                incident,
+                now,
+                f"Not investigated automatically: {blocked}. "
+                f"Run `incident-agent investigate --incident {incident.id}` to investigate it anyway.",
+            )
+            path = _write(settings, store, incident)
+            notify(settings.webhook_url, f"⏸ {incident.id} not investigated: {blocked}\nReport: {path}")
+            return results
+        path = investigate(settings, store, investigator, runtime, incident)
+        summary = _summary_line(settings, incident)
+        notify(settings.webhook_url, f"🔎 {incident.id} investigated: {summary}\nReport: {path}")
         return results
 
     new = store.add_signals(incident, failing, now)
@@ -171,9 +188,54 @@ def watch_cycle(
     if not failing and store.healthy_streak(incident) >= resolve_after:
         store.resolve(incident, now)
         notify(settings.webhook_url, f"✅ {incident.id} resolved: {resolve_after} healthy checks in a row")
-    if incident.report_path:
-        write_report(settings, incident, None)
+    _write(settings, store, incident)
     return results
+
+
+def investigation_blocked(settings: Settings, store: IncidentStore, now: datetime) -> str | None:
+    """Why an automatic investigation may not start now, or None if it may."""
+    limit = settings.max_investigations_per_day
+    if limit == 0:
+        return "automatic investigation is off (MAX_INVESTIGATIONS_PER_DAY=0)"
+    used = store.investigations_since(now - timedelta(hours=24))
+    if used >= limit:
+        return f"{used} investigations in the last 24 hours reached the limit of {limit} (MAX_INVESTIGATIONS_PER_DAY)"
+    return None
+
+
+def _reopen(
+    settings: Settings, store: IncidentStore, incident: Incident, failing: list[CheckResult], now: datetime
+) -> None:
+    """The target failed again within the cooldown: reopen its last incident rather than open and investigate a
+    new one. A service that keeps flapping then costs one investigation, not one every few minutes."""
+    resolved_at = incident.resolved_at or now
+    store.reopen(incident, "awaiting_approval" if load_report(settings, incident) else "open", now)
+    new = store.add_signals(incident, failing, now)
+    store.record_verification(incident, failing, now)  # restarts the healthy streak
+    minutes = max(1, round((now - resolved_at).total_seconds() / 60))
+    what = "; ".join(f"{s.check}: {s.summary}" for s in new) or "the same signals"
+    store.note(
+        incident,
+        now,
+        f"Reopened: failing again {minutes} min after it was resolved, within the {settings.cooldown_minutes}-minute "
+        f"cooldown, so it was not investigated again ({what}). "
+        f"Run `incident-agent investigate --incident {incident.id}` to investigate it again.",
+    )
+    path = _write(settings, store, incident)
+    notify(
+        settings.webhook_url,
+        f"🔁 {incident.id} reopened: failing again {minutes} min after it was resolved; "
+        f"not investigated again during the cooldown.\nReport: {path}",
+    )
+
+
+def _write(settings: Settings, store: IncidentStore, incident: Incident) -> Path:
+    """Re-render the incident's report and remember where it is."""
+    path = write_report(settings, incident, None)
+    if incident.report_path != str(path):
+        incident.report_path = str(path)
+        store.save(incident)
+    return path
 
 
 def approve(

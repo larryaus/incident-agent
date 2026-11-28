@@ -231,6 +231,12 @@ class Settings:
     reports_dir: Path
     webhook_url: str | None
     max_tool_output_chars: int
+    # A target failing again this soon after its incident was resolved reopens that incident instead of
+    # opening (and paying to investigate) a new one. 0 turns it off.
+    cooldown_minutes: int
+    # Automatic investigations allowed in any 24 hours, across all targets. Investigations run by hand count
+    # towards it but are never blocked. 0 turns automatic investigation off.
+    max_investigations_per_day: int
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Settings:
@@ -255,4 +261,17 @@ class Settings:
             reports_dir=Path(env.get("INCIDENT_AGENT_REPORTS", "reports")),
             webhook_url=env.get("NOTIFY_WEBHOOK_URL") or None,
             max_tool_output_chars=int(env.get("MAX_TOOL_OUTPUT_CHARS", "12000")),
+            cooldown_minutes=_non_negative(env, "INVESTIGATION_COOLDOWN_MINUTES", 60),
+            max_investigations_per_day=_non_negative(env, "MAX_INVESTIGATIONS_PER_DAY", 5),
         )
+
+
+def _non_negative(env: dict[str, str], name: str, default: int) -> int:
+    raw = env.get(name, "").strip()
+    try:
+        value = int(raw) if raw else default
+    except ValueError as error:
+        raise ValueError(f"{name} must be a whole number, not {raw!r}") from error
+    if value < 0:
+        raise ValueError(f"{name} must be 0 or more, not {value}")
+    return value

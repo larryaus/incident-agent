@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,6 +25,13 @@ DEFAULT_TARGETS = "payflow,agentic-rag"
 def _targets(names: list[str] | None) -> list[TargetConfig]:
     chosen = names or os.environ.get("INCIDENT_AGENT_DEFAULT_TARGETS", DEFAULT_TARGETS).split(",")
     return [load_target(name.strip()) for name in chosen if name.strip()]
+
+
+def _non_negative(text: str) -> int:
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return value
 
 
 def _clock(at: str | None) -> Clock:
@@ -59,10 +67,19 @@ def cmd_check(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def cmd_watch(args: argparse.Namespace, settings: Settings) -> int:
+    if args.cooldown_minutes is not None:
+        settings = replace(settings, cooldown_minutes=args.cooldown_minutes)
+    if args.max_investigations_per_day is not None:
+        settings = replace(settings, max_investigations_per_day=args.max_investigations_per_day)
     store = IncidentStore(settings.state_dir)
     investigator = None if args.no_investigate else Investigator(settings)
     targets = _targets(args.target)
-    print(f"watching {', '.join(t.name for t in targets)} every {args.interval}s", file=sys.stderr)
+    print(
+        f"watching {', '.join(t.name for t in targets)} every {args.interval}s; "
+        f"cooldown {settings.cooldown_minutes} min, at most {settings.max_investigations_per_day} "
+        "automatic investigations per 24 h",
+        file=sys.stderr,
+    )
     while True:
         for target in targets:
             runtime = service.make_runtime(target, settings, Clock())
@@ -198,6 +215,18 @@ def parser() -> argparse.ArgumentParser:
     w.add_argument("--interval", type=int, default=60, help="seconds between cycles")
     w.add_argument("--resolve-after", type=int, default=3, help="healthy cycles in a row that resolve an incident")
     w.add_argument("--no-investigate", action="store_true", help="open incidents without calling a model")
+    w.add_argument(
+        "--cooldown-minutes",
+        type=_non_negative,
+        help="reopen an incident that fails again this soon after resolving, instead of investigating anew "
+        "(default INVESTIGATION_COOLDOWN_MINUTES or 60; 0 turns it off)",
+    )
+    w.add_argument(
+        "--max-investigations-per-day",
+        type=_non_negative,
+        help="automatic investigations allowed in any 24 hours, across targets "
+        "(default MAX_INVESTIGATIONS_PER_DAY or 5; 0 turns automatic investigation off)",
+    )
     w.add_argument("--once", action="store_true", help="run one cycle and exit")
     w.set_defaults(func=cmd_watch)
 
@@ -238,9 +267,8 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     telemetry.setup(console=args.trace_console)
-    settings = Settings.from_env()
     try:
-        return int(args.func(args, settings))
+        return int(args.func(args, Settings.from_env()))
     except (FileNotFoundError, KeyError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
