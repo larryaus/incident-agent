@@ -9,10 +9,10 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from .models import CheckResult, Incident, Severity, Verification
+from .models import Activity, CheckResult, Incident, Severity, Verification
 
 OPEN_STATUSES = ("open", "investigating", "awaiting_approval")
 
@@ -103,6 +103,32 @@ class IncidentStore:
                 break
             streak += 1
         return streak
+
+    def recently_resolved(self, target: str, now: datetime, minutes: int) -> Incident | None:
+        """The target's incident resolved within the last `minutes`, if any (the latest one)."""
+        if minutes <= 0:
+            return None
+        cutoff = now - timedelta(minutes=minutes)
+        resolved = [
+            i
+            for i in self._load()
+            if i.target == target and i.status == "resolved" and i.resolved_at is not None and i.resolved_at >= cutoff
+        ]
+        return max(resolved, key=lambda i: i.resolved_at or now, default=None)
+
+    def reopen(self, incident: Incident, status: str, now: datetime) -> None:
+        incident.status = status
+        incident.resolved_at = None
+        incident.updated_at = now
+        self.save(incident)
+
+    def note(self, incident: Incident, now: datetime, text: str) -> None:
+        incident.activity.append(Activity(at=now, text=text))
+        incident.updated_at = now
+        self.save(incident)
+
+    def investigations_since(self, since: datetime) -> int:
+        return sum(1 for i in self._load() for at in i.investigated_at if at >= since)
 
     def resolve(self, incident: Incident, now: datetime) -> None:
         incident.status = "resolved"

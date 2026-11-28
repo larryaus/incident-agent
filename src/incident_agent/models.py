@@ -75,6 +75,13 @@ class Verification(BaseModel):
     failing: list[str] = Field(default_factory=list)
 
 
+class Activity(BaseModel):
+    """Something that happened to an incident outside the checks: a reopen, a skipped investigation."""
+
+    at: datetime
+    text: str
+
+
 class Incident(BaseModel):
     id: str
     target: str
@@ -89,6 +96,9 @@ class Incident(BaseModel):
     approvals: list[Approval] = Field(default_factory=list)
     verifications: list[Verification] = Field(default_factory=list)
     question: str | None = None  # set when a person opened the incident by hand
+    # Every investigation started, automatic or by hand; the daily limit counts these.
+    investigated_at: list[datetime] = Field(default_factory=list)
+    activity: list[Activity] = Field(default_factory=list)
 
     def signal_keys(self) -> set[str]:
         return {signal.key for signal in self.signals}

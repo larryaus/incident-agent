@@ -92,6 +92,20 @@ incident-agent investigate -t payflow --question "Refunds got slow after lunch, 
 itself after `--resolve-after` healthy cycles (default 3). Set `NOTIFY_WEBHOOK_URL` to post openings,
 investigation summaries and resolutions to Slack or any webhook that takes `{"text": ...}`.
 
+### Cost controls
+
+Checks cost nothing; each investigation is a model run, roughly $1–3 on Claude Opus 5.5 with prompt caching
+(an estimate: it depends on how many turns the agent takes). Two limits keep `watch` from running up a bill when a
+service keeps failing and recovering:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `INVESTIGATION_COOLDOWN_MINUTES` / `--cooldown-minutes` | 60 | A target that fails again this soon after its incident was resolved **reopens** that incident instead of opening and investigating a new one. A flapping service costs one investigation, not one every few minutes. `0` turns it off. |
+| `MAX_INVESTIGATIONS_PER_DAY` / `--max-investigations-per-day` | 5 | Automatic investigations allowed in any 24 hours, across all targets. Over the limit, incidents still open and notify, but are not investigated. `0` turns automatic investigation off. |
+
+A reopened or uninvestigated incident says so in its report's Activity section, with the command to investigate it
+anyway. Investigations run by hand (`incident-agent investigate`) are never blocked, but count towards the limit.
+
 ## Models
 
 | `MODEL_PROVIDER` | Default `MODEL_ID` | Credentials |

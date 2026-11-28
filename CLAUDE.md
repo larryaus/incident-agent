@@ -28,6 +28,9 @@ read-only Strands agent on Claude. See README.md for usage.
 - **Model defaults:** `claude-opus-5-5`, effort `high`, fallback `claude-opus-5` on refusal. Claude is reached only
   through the Anthropic SDK (`AnthropicModel`, with `AsyncAnthropicBedrockMantle` for Bedrock). Opus 5.5 rejects
   forced `tool_choice` and disabled thinking; do not set either.
+- **Cost controls:** `watch` starts an investigation only through `service.investigation_blocked` (daily limit)
+  and reopens instead of investigating within the cooldown (`IncidentStore.recently_resolved`). Any new automatic
+  path to `investigate()` must respect both; `investigate()` records each start in `Incident.investigated_at`.
 - **Time:** all times are UTC; investigations use `Clock`, which `--at` pins for replays. Never call
   `datetime.now()` in code the agent's tools use.
 - When a log format changes in payflow-engine or agentic-rag, update `logs.py`, regenerate or extend the matching
