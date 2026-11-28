@@ -3,6 +3,7 @@
 [![CI](https://github.com/larryaus/incident-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/larryaus/incident-agent/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/larryaus/incident-agent?include_prereleases&sort=semver)](https://github.com/larryaus/incident-agent/releases)
 [![PyPI](https://img.shields.io/pypi/v/incident-agent)](https://pypi.org/project/incident-agent/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/larryaus/incident-agent/blob/main/LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](https://github.com/larryaus/incident-agent/blob/main/pyproject.toml)
 
 Watches [payflow-engine](https://github.com/larryaus/payflow-engine) and
@@ -223,3 +224,7 @@ targets/           payflow, agentic-rag (local), agentic-rag-aws
 runbooks/          per-system runbooks
 examples/          replayable incidents
 ```
+
+## License
+
+[MIT](https://github.com/larryaus/incident-agent/blob/main/LICENSE)

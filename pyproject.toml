@@ -8,6 +8,8 @@ name = "incident-agent"
 dynamic = ["version"]
 description = "Watches payflow-engine and agentic-rag, and investigates their incidents with a read-only Strands agent."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 keywords = ["incident response", "root cause analysis", "observability", "agents", "strands", "claude"]
 classifiers = [
