@@ -1,8 +1,9 @@
 # incident-agent
 
-[![CI](https://github.com/larryaus/incident-agnt/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/larryaus/incident-agnt/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/larryaus/incident-agnt?include_prereleases&sort=semver)](https://github.com/larryaus/incident-agnt/releases)
-[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](pyproject.toml)
+[![CI](https://github.com/larryaus/incident-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/larryaus/incident-agent/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/larryaus/incident-agent?include_prereleases&sort=semver)](https://github.com/larryaus/incident-agent/releases)
+[![PyPI](https://img.shields.io/pypi/v/incident-agent)](https://pypi.org/project/incident-agent/)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](https://github.com/larryaus/incident-agent/blob/main/pyproject.toml)
 
 Watches [payflow-engine](https://github.com/larryaus/payflow-engine) and
 [agentic-rag](https://github.com/larryaus/agentic-rag), opens an incident when something breaks, and has a
@@ -188,10 +189,20 @@ CloudWatch is mocked with moto.
    ```
 
 The `Release` workflow runs the full CI on the tag, refuses a tag that is not on `main` or does not match
-`__version__`, builds the sdist and wheel, checks that the wheel installs and reports that version, and publishes a
-GitHub release with both files and notes generated from the merged pull requests.
+`__version__` (compared as PEP 440 versions, so `v0.2.0-rc.1` matches `0.2.0rc1`), builds the sdist and wheel, checks
+that the wheel installs and reports that version, and publishes a GitHub release with both files and notes generated
+from the merged pull requests. It then uploads the same two files to PyPI, so `pip install incident-agent` gets
+exactly what the release holds. If a release for the tag
+already exists (made by hand on GitHub), the workflow attaches the files to it instead, so a failed run can be
+re-run safely.
 
-The wheel installs the `incident-agent` command only. The targets, runbooks and examples come from the repository
+PyPI publishing uses [trusted publishing](https://docs.pypi.org/trusted-publishers/): no token is stored. It needs
+a one-time setup on PyPI: under *Your projects → Publishing → Add a new pending publisher*, enter project
+`incident-agent`, owner `larryaus`, repository `incident-agent`, workflow `release.yml` and environment `pypi`. To
+publish a release that is already out, run the `Release` workflow by hand (*Actions → Release → Run workflow*) with
+its tag; it uploads that release's files without building again.
+
+The package installs the `incident-agent` command only. The targets, runbooks and examples come from the repository
 (or the release's source archive): run the command from that directory, or point `INCIDENT_AGENT_TARGETS` at its
 `targets/`.
 

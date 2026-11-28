@@ -1,29 +1,40 @@
 name: Release
 
-# Push a tag vX.Y.Z (or vX.Y.Z-rc.N for a pre-release) on main to publish a GitHub release with the sdist and
-# wheel. The tag must match __version__ in src/incident_agent/__init__.py.
+# Push a tag vX.Y.Z (or vX.Y.ZrcN / vX.Y.Z-rc.N for a pre-release) on main to publish a GitHub release with the
+# sdist and wheel, then the same two files to PyPI. The tag must match __version__ in src/incident_agent/__init__.py.
+#
+# Run it by hand (Actions → Release → Run workflow) with an existing tag to publish that release's files to PyPI
+# without building again, e.g. after setting up PyPI publishing for a release that is already out.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to publish to PyPI, e.g. v0.1.0
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   verify:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/ci.yml
 
   release:
     needs: verify
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    env:
-      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,26 +55,80 @@ jobs:
           python -m pip install build
           python -m build
 
+      # PyPI takes PEP 440 versions, so compare normalised forms: v0.2.0-rc.1 and 0.2.0rc1 are the same version.
       - name: Check the tag matches the package version
         run: |
-          version="${TAG#v}"
+          version=$(python - <<'PY'
+          import os, sys
+          from packaging.version import InvalidVersion, Version
+          tag = os.environ["TAG"]
+          try:
+              print(Version(tag.removeprefix("v")))
+          except InvalidVersion:
+              sys.exit(f"::error::{tag} is not a PEP 440 version tag")
+          PY
+          )
           if [ ! -f "dist/incident_agent-${version}.tar.gz" ]; then
             echo "::error::$TAG does not match __version__ in src/incident_agent/__init__.py (built: $(ls dist | tr '\n' ' '))"
             exit 1
           fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Smoke-test the wheel
         run: |
           python -m venv /tmp/wheel
           /tmp/wheel/bin/pip install dist/*.whl
-          test "$(/tmp/wheel/bin/incident-agent --version)" = "incident-agent ${TAG#v}"
+          reported=$(/tmp/wheel/bin/incident-agent --version)
+          python -c "import sys; from packaging.version import Version; sys.exit(Version(sys.argv[1].split()[-1]) != Version(sys.argv[2]))" \
+            "$reported" "$VERSION" || { echo "::error::the wheel reports '$reported', expected $VERSION"; exit 1; }
 
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A release made by hand for this tag (for example with "Draft a new release") is kept, notes and all;
+          # the built files are attached to it, replacing any from an earlier run.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; attaching the sdist and wheel to it"
+            gh release upload "$TAG" dist/* --clobber
+            exit 0
+          fi
           flags=(--title "$TAG" --generate-notes --verify-tag)
-          if [[ "$TAG" == *-* ]]; then
+          if python -c "import sys; from packaging.version import Version; sys.exit(not Version(sys.argv[1]).is_prerelease)" "$VERSION"; then
             flags+=(--prerelease)
           fi
           gh release create "$TAG" dist/* "${flags[@]}"
+
+  # Uploads exactly the files attached to the GitHub release, so PyPI and the release always match. Authenticates
+  # with PyPI trusted publishing (OIDC): no token is stored anywhere. One-time setup is in the README.
+  pypi:
+    needs: release
+    if: >-
+      !cancelled() &&
+      (needs.release.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped'))
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/incident-agent/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download the release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9] ]]; then
+            echo "::error::'$TAG' is not a release tag such as v0.1.0"
+            exit 1
+          fi
+          gh release download "$TAG" --pattern '*.whl' --pattern '*.tar.gz' --dir dist
+          ls -l dist
+          if [ "$(ls dist | wc -l)" -ne 2 ]; then
+            echo "::error::expected one wheel and one sdist on release $TAG"
+            exit 1
+          fi
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
