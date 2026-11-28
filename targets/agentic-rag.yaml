@@ -1,0 +1,69 @@
+# agentic-rag (kb-assistant) running locally with `docker compose up` in its checkout.
+# Keycloak also listens on 8080, like the PayFlow gateway; run one of them on another port to watch both.
+name: agentic-rag
+description: >-
+  agentic-rag (kb-assistant) is a citation-grounded Q&A assistant: a FastAPI app (port 8000) runs a Strands
+  agent loop that searches a Postgres + pgvector knowledge base and streams answers over SSE. Keycloak (8080)
+  signs users in; the model is any OpenAI-compatible endpoint or a local Ollama.
+context: |
+  How it works and what its logs mean:
+  - The app logs one JSON object per line: {"level", "msg", "requestId", ...}. "http request started" /
+    "http request completed" (durationMs) bracket every request; "http request failed" carries errorType.
+  - Every chat turn ends with one "chat turn completed" record: model, stopReason, turnMs, firstTextMs,
+    inputTokens, outputTokens, toolCalls. A failed turn still returns HTTP 200 with an SSE error event, so
+    stopReason=error in this record is the only sign of it; "chat request failed after stream commit" names
+    the error type.
+  - Documents move UPLOADING -> INGESTING -> READY or FAILED in an in-process ingestion worker with leases;
+    "ingestion sweep failed" is logged when a sweep breaks.
+  - The app refuses to start against a vector index built with a different embedding model ("vector index was
+    built with a different embedding model"); the fix is the reindex command in the README, not deleting data.
+  - Model settings come from .env (LLM_BASE_URL, LLM_MODEL, EMBEDDING_MODEL, EMBEDDING_DIMENSION,
+    LLM_MAX_CONTEXT_CHARS), which is not in git: a model change will not show up in recent commits.
+
+  Rules for proposed actions:
+  - Never propose `docker compose down -v`: it deletes the documents and the database.
+  - Do not propose turning off the question guardrail or answer masking to make errors go away.
+repo: ${AGENTIC_RAG_REPO:-../../agentic-rag}
+runbooks: ../runbooks/agentic-rag
+logs:
+  type: docker_compose
+  services: [app, postgres, keycloak]
+http_allow:
+  - ${AGENTIC_RAG_URL:-http://localhost:8000}/healthz
+  - ${AGENTIC_RAG_KEYCLOAK_URL:-http://localhost:8080}/realms/kb/.well-known/
+checks:
+  - type: http
+    name: app health
+    service: app
+    url: ${AGENTIC_RAG_URL:-http://localhost:8000}/healthz
+    expect_json: {status: ok}
+    max_latency_ms: 2000
+    severity: critical
+  - type: http
+    name: sign-in provider
+    service: keycloak
+    url: ${AGENTIC_RAG_KEYCLOAK_URL:-http://localhost:8080}/realms/kb/.well-known/openid-configuration
+    severity: high
+  - type: log_match
+    name: failed chat turns
+    pattern: "^chat turn completed$"
+    fields: {stopReason: error}
+    services: [app]
+    window_minutes: 10
+    threshold: 1
+    severity: high
+  - type: log_match
+    name: ingestion failing
+    pattern: "ingestion sweep failed"
+    services: [app]
+    window_minutes: 15
+    severity: medium
+  - type: log_match
+    name: embedding model mismatch
+    pattern: "different embedding model|database files are incompatible"
+    services: [app, postgres]
+    severity: critical
+  - type: log_errors
+    services: [app]
+    window_minutes: 5
+    threshold: 5

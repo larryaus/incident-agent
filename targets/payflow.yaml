@@ -1,0 +1,115 @@
+# PayFlow Engine running locally with `docker compose up -d` in its checkout.
+# Override any URL with an environment variable, e.g. PAYFLOW_GATEWAY_URL=http://staging:8080.
+name: payflow
+description: >-
+  PayFlow Engine is a polyglot payment platform: gateway-service (Spring Cloud Gateway, 8080) in front of
+  payment-service (orchestrator, 8081), account-service (balances, 8082), ledger-service (double-entry, 8083),
+  risk-service (Python, 8084) and notification-service (Go, 8085), on PostgreSQL, Redis and Kafka.
+context: |
+  How a payment flows:
+  - Synchronously, payment-service validates the request, reserves the Idempotency-Key in Redis, saves the order
+    as CREATED, calls risk-service (PASS -> PENDING, FAIL -> REJECTED), publishes payment.created to Kafka and
+    returns 201.
+  - Asynchronously, the payment.created consumer takes a Redisson lock on the payer account, moves the order to
+    PROCESSING, then calls account-service freeze, ledger-service create entry and account-service transfer,
+    and finally marks it COMPLETED and publishes payment.completed. notification-service sends the webhook.
+  - A failure before the transfer runs Saga compensation in reverse (ledger reversal, then unfreeze) and marks
+    the order FAILED. A failure after the transfer must never be compensated: money has moved, so the code
+    audits RECONCILE_REQUIRED and only tries to finalize the order as COMPLETED.
+  - Feign clients have Resilience4j circuit breakers (window 10, 50% failures, 30 s open). A 4xx from a
+    downstream service is a business error and propagates; 5xx, timeouts and an open circuit become
+    PaymentException SERVICE_UNAVAILABLE.
+  - GET /api/v1/ledger/verify currently always returns false (it sums entryType DEBIT/CREDIT, which no entry
+    has), so it is not evidence of an imbalance or of recovery.
+  - Every hop carries X-Trace-Id; Java logs print [traceId=...]; payment-service writes an audit_log row at each
+    step, readable at /api/v1/audit/trace/{traceId}.
+
+  Rules for proposed actions:
+  - Never propose compensating, reversing or replaying a payment whose transfer succeeded. RECONCILE_REQUIRED
+    is resolved by reconciliation against the ledger, by a person.
+  - Never propose editing balances, ledger entries or payment status directly in the database; corrections go
+    through a reviewed reconciliation.
+  - Payment status only changes through PaymentStatus.transitTo(); do not propose bypassing the state machine.
+  - Money-moving endpoints (freeze, unfreeze, transfer, ledger entries) are internal; do not propose exposing
+    them through the gateway.
+repo: ${PAYFLOW_REPO:-../../payflow-engine}
+runbooks: ../runbooks/payflow
+logs:
+  type: docker_compose
+  services: [gateway-service, payment-service, account-service, ledger-service, risk-service, notification-service]
+http_allow:
+  - ${PAYFLOW_GATEWAY_URL:-http://localhost:8080}/actuator/
+  - ${PAYFLOW_GATEWAY_URL:-http://localhost:8080}/api/v1/payments
+  - ${PAYFLOW_GATEWAY_URL:-http://localhost:8080}/api/v1/audit/
+  - ${PAYFLOW_GATEWAY_URL:-http://localhost:8080}/api/v1/accounts
+  - ${PAYFLOW_GATEWAY_URL:-http://localhost:8080}/api/v1/ledger/
+  - ${PAYFLOW_PAYMENT_URL:-http://localhost:8081}/actuator/
+  - ${PAYFLOW_ACCOUNT_URL:-http://localhost:8082}/actuator/
+  - ${PAYFLOW_LEDGER_URL:-http://localhost:8083}/actuator/
+  - ${PAYFLOW_RISK_URL:-http://localhost:8084}/health
+  - ${PAYFLOW_NOTIFICATION_URL:-http://localhost:8085}/health
+trace_urls:
+  - ${PAYFLOW_GATEWAY_URL:-http://localhost:8080}/api/v1/audit/trace/{trace_id}
+checks:
+  - type: http
+    name: gateway health
+    service: gateway-service
+    url: ${PAYFLOW_GATEWAY_URL:-http://localhost:8080}/actuator/health
+    expect_json: {status: UP}
+    max_latency_ms: 2000
+    severity: critical
+  - type: http
+    name: payment-service health
+    service: payment-service
+    url: ${PAYFLOW_PAYMENT_URL:-http://localhost:8081}/actuator/health
+    expect_json: {status: UP}
+    severity: critical
+  - type: http
+    name: account-service health
+    service: account-service
+    url: ${PAYFLOW_ACCOUNT_URL:-http://localhost:8082}/actuator/health
+    expect_json: {status: UP}
+  - type: http
+    name: ledger-service health
+    service: ledger-service
+    url: ${PAYFLOW_LEDGER_URL:-http://localhost:8083}/actuator/health
+    expect_json: {status: UP}
+  - type: http
+    name: risk-service health
+    service: risk-service
+    url: ${PAYFLOW_RISK_URL:-http://localhost:8084}/health
+    expect_json: {status: ok}
+  - type: http
+    name: notification-service health
+    service: notification-service
+    url: ${PAYFLOW_NOTIFICATION_URL:-http://localhost:8085}/health
+    expect_json: {status: ok}
+    severity: medium
+  # Debits must equal credits across the whole ledger. Disabled until payflow fixes /api/v1/ledger/verify:
+  # LedgerEntryRepository sums entries WHERE entryType = 'DEBIT' / 'CREDIT', but entries are written with
+  # entryType PAYMENT or REVERSAL, so both sums are null and verify always returns false.
+  # - type: http
+  #   name: ledger balanced
+  #   service: ledger-service
+  #   url: ${PAYFLOW_GATEWAY_URL:-http://localhost:8080}/api/v1/ledger/verify
+  #   expect_json: true
+  #   severity: critical
+  - type: payflow_audit
+    url: ${PAYFLOW_GATEWAY_URL:-http://localhost:8080}/api/v1/audit/logs
+    actions: [RECONCILE_REQUIRED]
+  - type: payflow_stuck_payments
+    url: ${PAYFLOW_GATEWAY_URL:-http://localhost:8080}/api/v1/payments
+    older_than_minutes: 5
+  - type: log_errors
+    window_minutes: 5
+    threshold: 5
+  - type: log_match
+    name: saga compensation needs a person
+    pattern: "manual (intervention|reconciliation) required"
+    services: [payment-service]
+    severity: critical
+  - type: log_match
+    name: circuit breaker open
+    pattern: "CallNotPermittedException|CircuitBreaker .* is OPEN"
+    services: [payment-service]
+    severity: high

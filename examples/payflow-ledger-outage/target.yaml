@@ -1,0 +1,35 @@
+# A captured payflow incident to replay without running payflow:
+#   incident-agent investigate -t examples/payflow-ledger-outage/target.yaml --at 2026-11-28T02:15:00Z
+# The logs are in the formats payflow writes (logback, Spring Boot default, Python, Go) and use the messages its
+# code prints. Code and git history come from your payflow-engine checkout next to this repository.
+name: payflow-replay
+description: >-
+  A replay of PayFlow Engine logs (see targets/payflow.yaml for the live system). Only log evidence is
+  available: no endpoint can be called, and the incident happened at 2026-11-28 02:00-02:15 UTC.
+context: |
+  The same system rules as targets/payflow.yaml apply. In short: a failure after a transfer is never
+  compensated; a failure before it compensates (ledger reversal, then unfreeze) and marks the payment FAILED;
+  a compensation step that fails logs "manual intervention required" and leaves money for a person to fix.
+  Feign clients have Resilience4j circuit breakers (10-call window, 50% failures, 30 s open).
+repo: ${PAYFLOW_REPO:-../../../payflow-engine}
+runbooks: ../../runbooks/payflow
+logs:
+  type: file
+  path: logs
+checks:
+  - type: log_errors
+    window_minutes: 5
+    threshold: 5
+  - type: log_match
+    name: saga compensation needs a person
+    pattern: "manual (intervention|reconciliation) required"
+    services: [payment-service]
+    severity: critical
+  - type: log_match
+    name: circuit breaker open
+    pattern: "CallNotPermittedException|CircuitBreaker .* is OPEN"
+    services: [payment-service]
+  - type: log_match
+    name: JVM out of memory
+    pattern: "OutOfMemoryError"
+    severity: critical

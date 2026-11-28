@@ -1,0 +1,87 @@
+2026-11-28 02:00:07 [traceId=fa445aabd164524487e6ded3d8319eb7] INFO risk-service - Risk check: from=acc002 to=acc003 amount=1250
+2026-11-28 02:00:07 [traceId=fa445aabd164524487e6ded3d8319eb7] INFO risk-service - Risk result: PASS for from=acc002 amount=1250
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc002&to_account=acc003&amount=1250 HTTP/1.1" 200 OK
+2026-11-28 02:00:31 [traceId=c044dab079b1510685958bea978a9695] INFO risk-service - Risk check: from=acc004 to=acc001 amount=1500
+2026-11-28 02:00:31 [traceId=c044dab079b1510685958bea978a9695] INFO risk-service - Risk result: PASS for from=acc004 amount=1500
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc004&to_account=acc001&amount=1500 HTTP/1.1" 200 OK
+2026-11-28 02:00:49 [traceId=f21ba11057ad5c5c8430a25fe56ba6f9] INFO risk-service - Risk check: from=acc003 to=acc004 amount=1750
+2026-11-28 02:00:49 [traceId=f21ba11057ad5c5c8430a25fe56ba6f9] INFO risk-service - Risk result: PASS for from=acc003 amount=1750
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc003&to_account=acc004&amount=1750 HTTP/1.1" 200 OK
+2026-11-28 02:01:07 [traceId=d2fd8efebb6252aca61b4b22de2cc352] INFO risk-service - Risk check: from=acc001 to=acc002 amount=2000
+2026-11-28 02:01:07 [traceId=d2fd8efebb6252aca61b4b22de2cc352] INFO risk-service - Risk result: PASS for from=acc001 amount=2000
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc001&to_account=acc002&amount=2000 HTTP/1.1" 200 OK
+2026-11-28 02:01:31 [traceId=0d4e3dd2506753bfb66d983ff5484626] INFO risk-service - Risk check: from=acc002 to=acc003 amount=2250
+2026-11-28 02:01:31 [traceId=0d4e3dd2506753bfb66d983ff5484626] INFO risk-service - Risk result: PASS for from=acc002 amount=2250
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc002&to_account=acc003&amount=2250 HTTP/1.1" 200 OK
+2026-11-28 02:01:49 [traceId=0a1c654c55a75bd7bc2a99c08859444e] INFO risk-service - Risk check: from=acc004 to=acc001 amount=2500
+2026-11-28 02:01:49 [traceId=0a1c654c55a75bd7bc2a99c08859444e] INFO risk-service - Risk result: PASS for from=acc004 amount=2500
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc004&to_account=acc001&amount=2500 HTTP/1.1" 200 OK
+2026-11-28 02:02:07 [traceId=c835d208a5a65836bf6d7dbc16dd709b] INFO risk-service - Risk check: from=acc003 to=acc004 amount=2750
+2026-11-28 02:02:07 [traceId=c835d208a5a65836bf6d7dbc16dd709b] INFO risk-service - Risk result: PASS for from=acc003 amount=2750
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc003&to_account=acc004&amount=2750 HTTP/1.1" 200 OK
+2026-11-28 02:02:31 [traceId=adb3742325fd507da4426e9144a12ce8] INFO risk-service - Risk check: from=acc001 to=acc002 amount=3000
+2026-11-28 02:02:31 [traceId=adb3742325fd507da4426e9144a12ce8] INFO risk-service - Risk result: PASS for from=acc001 amount=3000
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc001&to_account=acc002&amount=3000 HTTP/1.1" 200 OK
+2026-11-28 02:02:49 [traceId=766ced955f2b58d0904d917d80f39466] INFO risk-service - Risk check: from=acc002 to=acc003 amount=3250
+2026-11-28 02:02:49 [traceId=766ced955f2b58d0904d917d80f39466] INFO risk-service - Risk result: PASS for from=acc002 amount=3250
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc002&to_account=acc003&amount=3250 HTTP/1.1" 200 OK
+2026-11-28 02:03:07 [traceId=0a368133895f50649fd948ae9f46303f] INFO risk-service - Risk check: from=acc004 to=acc001 amount=3500
+2026-11-28 02:03:07 [traceId=0a368133895f50649fd948ae9f46303f] INFO risk-service - Risk result: PASS for from=acc004 amount=3500
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc004&to_account=acc001&amount=3500 HTTP/1.1" 200 OK
+2026-11-28 02:03:31 [traceId=58a81292479b596497a76dc121fb3349] INFO risk-service - Risk check: from=acc003 to=acc004 amount=3750
+2026-11-28 02:03:31 [traceId=58a81292479b596497a76dc121fb3349] INFO risk-service - Risk result: PASS for from=acc003 amount=3750
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc003&to_account=acc004&amount=3750 HTTP/1.1" 200 OK
+2026-11-28 02:03:49 [traceId=52dfdc7268715f3fb90f4732a13b408e] INFO risk-service - Risk check: from=acc001 to=acc002 amount=4000
+2026-11-28 02:03:49 [traceId=52dfdc7268715f3fb90f4732a13b408e] INFO risk-service - Risk result: PASS for from=acc001 amount=4000
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc001&to_account=acc002&amount=4000 HTTP/1.1" 200 OK
+2026-11-28 02:04:07 [traceId=3cb6db543ab65f90a70a84186a806311] INFO risk-service - Risk check: from=acc002 to=acc003 amount=4250
+2026-11-28 02:04:07 [traceId=3cb6db543ab65f90a70a84186a806311] INFO risk-service - Risk result: PASS for from=acc002 amount=4250
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc002&to_account=acc003&amount=4250 HTTP/1.1" 200 OK
+2026-11-28 02:04:31 [traceId=c77504ecde545592b91a01be2b9a901b] INFO risk-service - Risk check: from=acc004 to=acc001 amount=4500
+2026-11-28 02:04:31 [traceId=c77504ecde545592b91a01be2b9a901b] INFO risk-service - Risk result: PASS for from=acc004 amount=4500
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc004&to_account=acc001&amount=4500 HTTP/1.1" 200 OK
+2026-11-28 02:04:49 [traceId=6ac53b342888533791a1d6c057c029eb] INFO risk-service - Risk check: from=acc003 to=acc004 amount=4750
+2026-11-28 02:04:49 [traceId=6ac53b342888533791a1d6c057c029eb] INFO risk-service - Risk result: PASS for from=acc003 amount=4750
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc003&to_account=acc004&amount=4750 HTTP/1.1" 200 OK
+2026-11-28 02:06:40 [traceId=56d33219867858cd8a11ef4887755d5f] INFO risk-service - Risk check: from=acc001 to=acc002 amount=12000
+2026-11-28 02:06:40 [traceId=56d33219867858cd8a11ef4887755d5f] INFO risk-service - Risk result: PASS for from=acc001 amount=12000
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc001&to_account=acc002&amount=12000 HTTP/1.1" 200 OK
+2026-11-28 02:07:15 [traceId=69eec5cb62105354a6d26a2ec51c666c] INFO risk-service - Risk check: from=acc002 to=acc004 amount=8800
+2026-11-28 02:07:15 [traceId=69eec5cb62105354a6d26a2ec51c666c] INFO risk-service - Risk result: PASS for from=acc002 amount=8800
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc002&to_account=acc004&amount=8800 HTTP/1.1" 200 OK
+2026-11-28 02:08:02 [traceId=a1a507ad858a5752ad4d253ad88b3dfc] INFO risk-service - Risk check: from=acc003 to=acc001 amount=50000
+2026-11-28 02:08:02 [traceId=a1a507ad858a5752ad4d253ad88b3dfc] INFO risk-service - Risk result: PASS for from=acc003 amount=50000
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc003&to_account=acc001&amount=50000 HTTP/1.1" 200 OK
+2026-11-28 02:08:31 [traceId=931cbf5b2c805ec5825b590f05b33c77] INFO risk-service - Risk check: from=acc001 to=acc002 amount=2200
+2026-11-28 02:08:31 [traceId=931cbf5b2c805ec5825b590f05b33c77] INFO risk-service - Risk result: PASS for from=acc001 amount=2200
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc001&to_account=acc002&amount=2200 HTTP/1.1" 200 OK
+2026-11-28 02:09:08 [traceId=6ba8bd23455e54998835364d4b57fb3e] INFO risk-service - Risk check: from=acc002 to=acc003 amount=2300
+2026-11-28 02:09:08 [traceId=6ba8bd23455e54998835364d4b57fb3e] INFO risk-service - Risk result: PASS for from=acc002 amount=2300
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc002&to_account=acc003&amount=2300 HTTP/1.1" 200 OK
+2026-11-28 02:09:45 [traceId=f96cab4d99c55972a59a1f7b8c399254] INFO risk-service - Risk check: from=acc004 to=acc001 amount=2400
+2026-11-28 02:09:45 [traceId=f96cab4d99c55972a59a1f7b8c399254] INFO risk-service - Risk result: PASS for from=acc004 amount=2400
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc004&to_account=acc001&amount=2400 HTTP/1.1" 200 OK
+2026-11-28 02:10:22 [traceId=5106e310e4b55f348713a1f8bc040790] INFO risk-service - Risk check: from=acc003 to=acc004 amount=2500
+2026-11-28 02:10:22 [traceId=5106e310e4b55f348713a1f8bc040790] INFO risk-service - Risk result: PASS for from=acc003 amount=2500
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc003&to_account=acc004&amount=2500 HTTP/1.1" 200 OK
+2026-11-28 02:10:59 [traceId=b2357616846d5783ba6644582e71b74e] INFO risk-service - Risk check: from=acc001 to=acc002 amount=2600
+2026-11-28 02:10:59 [traceId=b2357616846d5783ba6644582e71b74e] INFO risk-service - Risk result: PASS for from=acc001 amount=2600
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc001&to_account=acc002&amount=2600 HTTP/1.1" 200 OK
+2026-11-28 02:11:36 [traceId=24b3e2b5eff85f7cbe54a371186aa59d] INFO risk-service - Risk check: from=acc002 to=acc003 amount=2700
+2026-11-28 02:11:36 [traceId=24b3e2b5eff85f7cbe54a371186aa59d] INFO risk-service - Risk result: PASS for from=acc002 amount=2700
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc002&to_account=acc003&amount=2700 HTTP/1.1" 200 OK
+2026-11-28 02:12:13 [traceId=7a17c4dcf30c599ebbf3e6ed45d7acf9] INFO risk-service - Risk check: from=acc004 to=acc001 amount=2800
+2026-11-28 02:12:13 [traceId=7a17c4dcf30c599ebbf3e6ed45d7acf9] INFO risk-service - Risk result: PASS for from=acc004 amount=2800
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc004&to_account=acc001&amount=2800 HTTP/1.1" 200 OK
+2026-11-28 02:12:50 [traceId=16e1253b1813581f8ea9378ba2b6c9f5] INFO risk-service - Risk check: from=acc003 to=acc004 amount=2900
+2026-11-28 02:12:50 [traceId=16e1253b1813581f8ea9378ba2b6c9f5] INFO risk-service - Risk result: PASS for from=acc003 amount=2900
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc003&to_account=acc004&amount=2900 HTTP/1.1" 200 OK
+2026-11-28 02:13:27 [traceId=a6ae3f372726589bb3ca980cdc616bf1] INFO risk-service - Risk check: from=acc001 to=acc002 amount=3000
+2026-11-28 02:13:27 [traceId=a6ae3f372726589bb3ca980cdc616bf1] INFO risk-service - Risk result: PASS for from=acc001 amount=3000
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc001&to_account=acc002&amount=3000 HTTP/1.1" 200 OK
+2026-11-28 02:14:04 [traceId=ed932574400457c790cebb78265ca0f7] INFO risk-service - Risk check: from=acc002 to=acc003 amount=3100
+2026-11-28 02:14:04 [traceId=ed932574400457c790cebb78265ca0f7] INFO risk-service - Risk result: PASS for from=acc002 amount=3100
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc002&to_account=acc003&amount=3100 HTTP/1.1" 200 OK
+2026-11-28 02:14:41 [traceId=03077ee66c535c469de707e0a30d1cec] INFO risk-service - Risk check: from=acc004 to=acc001 amount=3200
+2026-11-28 02:14:41 [traceId=03077ee66c535c469de707e0a30d1cec] INFO risk-service - Risk result: PASS for from=acc004 amount=3200
+INFO:     172.18.0.7:41234 - "POST /api/v1/risk/check?from_account=acc004&to_account=acc001&amount=3200 HTTP/1.1" 200 OK

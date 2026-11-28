@@ -1,0 +1,26 @@
+# A captured agentic-rag incident to replay without running agentic-rag:
+#   incident-agent investigate -t examples/agentic-rag-model-errors/target.yaml --at 2026-11-28T09:17:00Z
+# Lines carry the timestamp prefix `docker compose logs --timestamps` adds; the JSON records have none of their own.
+name: agentic-rag-replay
+description: >-
+  A replay of agentic-rag (kb-assistant) app logs from a local Docker Compose deployment with a host Ollama model
+  (see targets/agentic-rag.yaml for the live system). Only log evidence is available.
+context: |
+  The same rules as targets/agentic-rag.yaml apply: never propose `docker compose down -v`, and never propose
+  turning off the guardrail or answer masking. Model settings live in .env, which is not in git.
+  On a Mac the chat model runs in the host's Ollama.app; a model name such as qwen3-8b-16k is a variant created
+  with `ollama create` from a Modelfile that sets num_ctx, and must exist in `ollama list`.
+repo: ${AGENTIC_RAG_REPO:-../../../agentic-rag}
+runbooks: ../../runbooks/agentic-rag
+logs:
+  type: file
+  path: logs
+checks:
+  - type: log_match
+    name: failed chat turns
+    pattern: "^chat turn completed$"
+    fields: {stopReason: error}
+    window_minutes: 10
+  - type: log_errors
+    window_minutes: 10
+    threshold: 3

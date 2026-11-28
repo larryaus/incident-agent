@@ -1,0 +1,48 @@
+# agentic-rag deployed to AWS with CDK. Needs `pip install -e '.[aws]'` and read-only AWS credentials:
+# cloudwatch:DescribeAlarms and logs:FilterLogEvents on the function log groups.
+# CDK names the log groups KbApiStack-<Function>LogGroup<hash>-<suffix>; list yours with
+#   aws logs describe-log-groups --log-group-name-prefix KbApiStack- --query 'logGroups[].logGroupName'
+# and export them as the KB_*_LOG_GROUP variables below.
+name: agentic-rag-aws
+description: >-
+  agentic-rag on AWS: a FastAPI app on Lambda (Lambda Web Adapter) behind API Gateway and a streaming Function
+  URL for chat, Strands agent on Bedrock ConverseStream, Bedrock Knowledge Base on S3 Vectors, DynamoDB, S3,
+  Cognito, an ingest Lambda on EventBridge and a reconciler Lambda every minute.
+context: |
+  - Every chat turn logs one "chat turn completed" record with CloudWatch Embedded Metric Format, published as
+    the KbAssistant metrics turns, turnMs, firstTextMs, inputTokens, outputTokens and toolCalls.
+  - ChatFailedTurnsAlarm fires on any turn with stopReason=error. A failed turn still returns HTTP 200, so the
+    Lambda Errors alarm does not see it; that is how every turn failed silently during a Bedrock account
+    suspension.
+  - Other alarms: ChatErrorsAlarm, IngestErrorsAlarm, ReconcilerErrorsAlarm, ChatThrottlesAlarm (reserved
+    concurrency), ChatInvocationsAlarm (over 500 in 5 minutes).
+  - A listed Bedrock model is not necessarily invocable: access, the Anthropic use-case form and the Marketplace
+    subscription all have to be in place. S3 Vectors rejects vectors with more than 2 KB of filterable
+    metadata, which leaves documents FAILED with no reason.
+  - Deploys go through GitHub Actions with an approval in the production environment; a rollback is a revert
+    commit deployed the same way, not a console change.
+repo: ${AGENTIC_RAG_REPO:-../../agentic-rag}
+runbooks: ../runbooks/agentic-rag
+logs:
+  type: cloudwatch
+  region: ${AWS_REGION:-ap-southeast-2}
+  log_groups:
+    chat: ${KB_CHAT_LOG_GROUP}
+    documents: ${KB_DOCUMENTS_LOG_GROUP}
+    sessions: ${KB_SESSIONS_LOG_GROUP}
+    ingest: ${KB_INGEST_LOG_GROUP}
+    reconciler: ${KB_RECONCILER_LOG_GROUP}
+checks:
+  - type: cloudwatch_alarms
+    region: ${AWS_REGION:-ap-southeast-2}
+    alarm_name_prefix: ${KB_ALARM_PREFIX:-KbApiStack}
+    severity: high
+  - type: log_match
+    name: failed chat turns
+    pattern: "^chat turn completed$"
+    fields: {stopReason: error}
+    services: [chat]
+    window_minutes: 10
+  - type: log_errors
+    window_minutes: 10
+    threshold: 3

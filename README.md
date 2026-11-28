@@ -1,0 +1,175 @@
+# incident-agent
+
+Watches [payflow-engine](https://github.com/larryaus/payflow-engine) and
+[agentic-rag](https://github.com/larryaus/agentic-rag), opens an incident when something breaks, and has a
+read-only [Strands](https://strandsagents.com) agent on Claude investigate it: it collects evidence from logs,
+health and business checks, git history, code and runbooks, then writes a root cause analysis with proposed fixes
+for a person to approve. After the fix, it verifies recovery and closes the incident.
+
+```text
+  payflow-engine                 agentic-rag (local)              agentic-rag (AWS)
+  actuator health, audit log,    /healthz, JSON app logs          CloudWatch alarms,
+  stuck payments, service logs   ("chat turn completed")          CloudWatch Logs
+           │                               │                              │
+           └───────────────┬───────────────┴──────────────────────────────┘
+                           ▼
+        1. Detect     checks: deterministic, no model ─────────► incident opened (one per system)
+                           │
+        2. Investigate  Strands agent on Claude, read-only tools:
+                        run_checks · error_summary · search_logs · get_trace · http_get (allow-listed GET)
+                        recent_changes · show_commit · search_code · read_file · list/read_runbook
+                           │
+                           ▼  RCA report (Markdown + JSON): timeline, hypotheses with evidence,
+                              root cause, proposed actions with rollback, verification plan
+        3. Approve    a person approves an action and applies it; the agent never changes anything
+                           │
+        4. Verify     the same checks, until they pass N times in a row ──► incident resolved
+```
+
+OpenTelemetry traces the agent itself: each check, the investigation, every model call and tool call.
+
+## Try it without running anything
+
+Two captured incidents replay from log files, in the formats the two systems actually write:
+
+| Example | What happened |
+|---|---|
+| `examples/payflow-ledger-outage` | ledger-service runs out of heap; payment-service's circuit breaker opens; payments fail and are compensated; one compensation cannot unfreeze 50000 cents because of an optimistic-lock conflict, so it needs a person |
+| `examples/agentic-rag-model-errors` | after the app is recreated with a new model name, every chat turn ends with `stopReason=error` (`NotFoundError`) while HTTP stays 200 |
+
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+
+# What the checks see, and the evidence the agent starts from (no model call):
+.venv/bin/incident-agent check    -t examples/payflow-ledger-outage/target.yaml --at 2026-11-28T02:15:00Z
+.venv/bin/incident-agent evidence -t examples/payflow-ledger-outage/target.yaml --at 2026-11-28T02:15:00Z
+
+# The full investigation (needs a model, see below):
+export ANTHROPIC_API_KEY=...
+.venv/bin/incident-agent investigate -t examples/payflow-ledger-outage/target.yaml --at 2026-11-28T02:15:00Z
+```
+
+`--at` anchors every time window to the moment of the incident. Code and git history come from your
+`payflow-engine` and `agentic-rag` checkouts next to this repository (or `PAYFLOW_REPO` / `AGENTIC_RAG_REPO`).
+
+## Watch the real systems
+
+Start them as their READMEs describe (`docker compose up -d` in each checkout), then:
+
+```bash
+cp .env.example .env            # set ANTHROPIC_API_KEY (or another provider)
+set -a; . ./.env; set +a
+
+.venv/bin/incident-agent check                     # one pass over payflow and agentic-rag
+.venv/bin/incident-agent watch --interval 60       # open, investigate and resolve incidents on a loop
+.venv/bin/incident-agent watch --no-investigate    # detect only, no model calls
+```
+
+The PayFlow gateway and agentic-rag's Keycloak both listen on 8080; move one (and its URL variable) to watch both
+at once. Logs are read with `docker compose logs` from each checkout, so run the watcher on the Docker host.
+
+For agentic-rag on AWS, install the `aws` extra, give the watcher read-only credentials
+(`cloudwatch:DescribeAlarms`, `logs:FilterLogEvents`), export the log group names listed in
+`targets/agentic-rag-aws.yaml`, and add `-t agentic-rag-aws`.
+
+### When an incident opens
+
+```bash
+incident-agent list                                        # incidents and their status
+incident-agent show payflow-20261128-021500                # the report (also in reports/<id>.md)
+incident-agent approve payflow-20261128-021500 --action 1 --by alice --note "restarting ledger"
+# ...apply the action yourself...
+incident-agent verify payflow-20261128-021500              # 3 healthy rounds 30 s apart resolve it
+incident-agent investigate --incident payflow-20261128-021500   # investigate again with fresh evidence
+incident-agent investigate -t payflow --question "Refunds got slow after lunch, why?"
+```
+
+`approve` records who approved which action; it does not run anything. `watch` also resolves an incident by
+itself after `--resolve-after` healthy cycles (default 3). Set `NOTIFY_WEBHOOK_URL` to post openings,
+investigation summaries and resolutions to Slack or any webhook that takes `{"text": ...}`.
+
+## Models
+
+| `MODEL_PROVIDER` | Default `MODEL_ID` | Credentials |
+|---|---|---|
+| `anthropic` (default) | `claude-opus-5-5` | `ANTHROPIC_API_KEY` or an `ant auth login` profile |
+| `bedrock` | `anthropic.claude-opus-5-5` | AWS credentials, `AWS_REGION` (Anthropic SDK's Bedrock client) |
+| `openai` | none, set `MODEL_ID` | `LLM_BASE_URL`, `LLM_API_KEY`; any OpenAI-compatible server such as Ollama (`.[openai]` extra) |
+
+Claude runs with effort `high` (`MODEL_EFFORT`), prompt caching on the system prompt, tools and transcript, and
+native structured output for the report. If the model declines an investigation (stop reason `refusal`), it is
+re-run once on `MODEL_FALLBACK_ID` (`claude-opus-5` by default) and the report notes it. An investigation gets 40
+turns; if it uses them all, the agent is asked for its report from the evidence it has.
+
+## What the agent can and cannot do
+
+Every tool reads. `http_get` only issues GET requests to the URL prefixes a target allows (health, metrics,
+payments, audit), rejects `..` paths and credentials in URLs, and PayFlow's money-moving endpoints are not on the
+list. `read_file` and `search_code` stay inside the repository and never read `.env`, keys or credentials. Log text
+is scrubbed of bearer tokens, JWTs, passwords and AWS keys before it is sent to the model, and tool output is
+capped (`MAX_TOOL_OUTPUT_CHARS`).
+
+Each target's `context` gives the agent the system's rules, which its proposed actions must respect. For PayFlow:
+never compensate a payment whose transfer succeeded, never edit ledger rows, and never bypass the payment state
+machine. For agentic-rag: never `docker compose down -v`, never turn off the guardrail.
+
+## Checks
+
+Targets live in `targets/*.yaml`; `${VAR:-default}` is expanded in every value.
+
+| `type` | Signals when |
+|---|---|
+| `http` | status, JSON body (`expect_json` subset or exact value) or latency differs; names actuator components that are down |
+| `log_errors` | a service logs `threshold` or more lines at the given levels within `window_minutes` |
+| `log_match` | a regex matches a log message, optionally with JSON field values (`fields: {stopReason: error}`) |
+| `payflow_stuck_payments` | payments stay PENDING/PROCESSING longer than `older_than_minutes` |
+| `payflow_audit` | the audit log has actions that always need a person, such as `RECONCILE_REQUIRED` |
+| `cloudwatch_alarms` | CloudWatch alarms matching a prefix or names are in ALARM |
+
+Log sources: `docker_compose` (local stacks), `cloudwatch` (Lambda) and `file` (replays). The parser understands
+logback with `[traceId=...]`, Spring Boot's default pattern, Python logging and uvicorn, Go's `log.Printf`, JSON
+lines, and Docker's `--timestamps` prefix. Java stack traces stay attached to the line that printed them.
+
+> **PayFlow's ledger balance check is disabled.** `GET /api/v1/ledger/verify` always returns `false`:
+> `LedgerEntryRepository` sums entries `WHERE entryType = 'DEBIT'` / `'CREDIT'`, but entries are written with
+> `entryType` `PAYMENT` or `REVERSAL`. Re-enable the check in `targets/payflow.yaml` once that is fixed.
+
+## Runbooks
+
+`runbooks/<system>/*.md` hold what responders already know about each failure mode: signals, how to confirm it,
+safe actions and what never to do. The agent lists and reads them during an investigation. When an incident teaches
+something new, add or extend a runbook; that is how a resolved incident makes the next one faster.
+
+## OpenTelemetry
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` (for example a local Jaeger at `http://localhost:4318`) to export the agent's
+traces, or pass `--trace-console`. Strands records prompts and tool output on its spans, which include log lines;
+send them only to a collector you run.
+
+## Development
+
+```bash
+.venv/bin/ruff check src tests && .venv/bin/ruff format --check src tests
+.venv/bin/mypy
+.venv/bin/pytest -q
+```
+
+No test calls a model, Docker or AWS. The investigator tests run the real Strands agent loop against a scripted
+model, so tool calls execute against the replay logs and the report comes back through Strands' structured output;
+CloudWatch is mocked with moto.
+
+```text
+src/incident_agent/
+  config.py        target YAML and environment settings
+  logs.py          log sources and parsers
+  checks.py        the checks
+  incidents.py     incident lifecycle and state file
+  tools.py         the agent's read-only tools
+  investigator.py  the Strands agent, model providers, refusal fallback
+  report.py        the RCA schema and Markdown
+  service.py       watch cycle, investigate, approve, verify
+  cli.py           the incident-agent command
+targets/           payflow, agentic-rag (local), agentic-rag-aws
+runbooks/          per-system runbooks
+examples/          replayable incidents
+```

@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=78"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "incident-agent"
+version = "0.1.0"
+description = "Watches payflow-engine and agentic-rag, and investigates their incidents with a read-only Strands agent."
+requires-python = ">=3.12"
+dependencies = [
+  "strands-agents[anthropic,otel]==1.68.0",
+  "httpx>=0.28,<1",
+  "pydantic>=2.9,<3",
+  "PyYAML>=6,<7",
+]
+
+[project.optional-dependencies]
+# CloudWatch logs and alarms (agentic-rag on AWS).
+aws = ["boto3>=1.40,<2"]
+# Any OpenAI-compatible endpoint, e.g. a local Ollama model.
+openai = ["strands-agents[openai]==1.68.0"]
+dev = [
+  "pytest>=8,<9",
+  "ruff>=0.11",
+  "mypy>=1.15",
+  "types-PyYAML",
+  "boto3>=1.40,<2",
+  "moto[logs,cloudwatch]>=5,<6",
+]
+
+[project.scripts]
+incident-agent = "incident_agent.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore", "botocore.*"]
+ignore_missing_imports = true
