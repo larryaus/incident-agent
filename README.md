@@ -1,5 +1,9 @@
 # incident-agent
 
+[![CI](https://github.com/larryaus/incident-agnt/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/larryaus/incident-agnt/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/larryaus/incident-agnt?include_prereleases&sort=semver)](https://github.com/larryaus/incident-agnt/releases)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](pyproject.toml)
+
 Watches [payflow-engine](https://github.com/larryaus/payflow-engine) and
 [agentic-rag](https://github.com/larryaus/agentic-rag), opens an incident when something breaks, and has a
 read-only [Strands](https://strandsagents.com) agent on Claude investigate it: it collects evidence from logs,
@@ -157,6 +161,27 @@ send them only to a collector you run.
 No test calls a model, Docker or AWS. The investigator tests run the real Strands agent loop against a scripted
 model, so tool calls execute against the replay logs and the report comes back through Strands' structured output;
 CloudWatch is mocked with moto.
+
+## Releasing
+
+1. Bump `__version__` in `src/incident_agent/__init__.py` (the package reads its version from there) and merge
+   it to `main`.
+2. Tag the merged commit and push the tag:
+
+   ```bash
+   git checkout main && git pull
+   git tag v0.2.0 && git push origin v0.2.0      # v0.2.0-rc.1 publishes a pre-release
+   ```
+
+The `Release` workflow runs the full CI on the tag, refuses a tag that is not on `main` or does not match
+`__version__`, builds the sdist and wheel, checks that the wheel installs and reports that version, and publishes a
+GitHub release with both files and notes generated from the merged pull requests.
+
+The wheel installs the `incident-agent` command only. The targets, runbooks and examples come from the repository
+(or the release's source archive): run the command from that directory, or point `INCIDENT_AGENT_TARGETS` at its
+`targets/`.
+
+## Code layout
 
 ```text
 src/incident_agent/

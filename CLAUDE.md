@@ -33,6 +33,12 @@ read-only Strands agent on Claude. See README.md for usage.
 - When a log format changes in payflow-engine or agentic-rag, update `logs.py`, regenerate or extend the matching
   example, and add a parser test.
 
+## Releases
+
+The version lives only in `src/incident_agent/__init__.py` (`pyproject.toml` reads it). A `vX.Y.Z` tag on `main`
+triggers `.github/workflows/release.yml`, which reruns CI (`ci.yml` is reusable via `workflow_call`) and publishes a
+GitHub release; the tag must match `__version__`.
+
 ## Commands
 
 ```bash

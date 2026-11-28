@@ -4,7 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "incident-agent"
-version = "0.1.0"
+# The version lives in src/incident_agent/__init__.py; a release tag vX.Y.Z must match it.
+dynamic = ["version"]
 description = "Watches payflow-engine and agentic-rag, and investigates their incidents with a read-only Strands agent."
 requires-python = ">=3.12"
 dependencies = [
@@ -33,6 +34,9 @@ incident-agent = "incident_agent.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.dynamic]
+version = {attr = "incident_agent.__version__"}
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

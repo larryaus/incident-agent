@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The release workflow runs the same checks on the tagged commit before publishing.
+  workflow_call:
 
 permissions:
   contents: read
@@ -25,3 +27,11 @@ jobs:
       - run: .venv/bin/mypy
       # No test calls a model API, Docker or AWS: the agent runs on a scripted model and AWS is mocked with moto.
       - run: .venv/bin/pytest -q
+      # Build and install the wheel on its own, so a packaging mistake shows up here rather than at release time.
+      - name: Build and smoke-test the package
+        run: |
+          .venv/bin/pip install build
+          .venv/bin/python -m build
+          python -m venv /tmp/wheel
+          /tmp/wheel/bin/pip install dist/*.whl
+          /tmp/wheel/bin/incident-agent --version

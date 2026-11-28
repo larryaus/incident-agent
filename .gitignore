@@ -8,3 +8,5 @@ __pycache__/
 # Runtime state and reports stay on the machine that watches; they quote production logs.
 .incident-agent/
 reports/
+dist/
+build/
