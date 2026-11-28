@@ -39,8 +39,10 @@ read-only Strands agent on Claude. See README.md for usage.
 ## Releases
 
 The version lives only in `src/incident_agent/__init__.py` (`pyproject.toml` reads it). A `vX.Y.Z` tag on `main`
-triggers `.github/workflows/release.yml`, which reruns CI (`ci.yml` is reusable via `workflow_call`) and publishes a
-GitHub release; the tag must match `__version__`.
+triggers `.github/workflows/release.yml`, which reruns CI (`ci.yml` is reusable via `workflow_call`), publishes a
+GitHub release, then uploads that release's files to PyPI with trusted publishing (environment `pypi`, no token).
+The tag must match `__version__` as a PEP 440 version. Running the workflow by hand with a `tag` input only does the
+PyPI step, for a release that is already out. Never add a PyPI token secret; keep trusted publishing.
 
 ## Commands
 

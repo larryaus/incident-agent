@@ -7,13 +7,26 @@ name = "incident-agent"
 # The version lives in src/incident_agent/__init__.py; a release tag vX.Y.Z must match it.
 dynamic = ["version"]
 description = "Watches payflow-engine and agentic-rag, and investigates their incidents with a read-only Strands agent."
+readme = "README.md"
 requires-python = ">=3.12"
+keywords = ["incident response", "root cause analysis", "observability", "agents", "strands", "claude"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: System :: Monitoring",
+  "Environment :: Console",
+]
 dependencies = [
   "strands-agents[anthropic,otel]==1.68.0",
   "httpx>=0.28,<1",
   "pydantic>=2.9,<3",
   "PyYAML>=6,<7",
 ]
+
+[project.urls]
+Homepage = "https://github.com/larryaus/incident-agent"
+Source = "https://github.com/larryaus/incident-agent"
+Releases = "https://github.com/larryaus/incident-agent/releases"
 
 [project.optional-dependencies]
 # CloudWatch logs and alarms (agentic-rag on AWS).
