@@ -10,7 +10,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import service, telemetry
+from . import __version__, service, telemetry
 from .config import Settings, TargetConfig, load_target
 from .incidents import IncidentStore
 from .investigator import Investigator
@@ -175,6 +175,7 @@ def cmd_verify(args: argparse.Namespace, settings: Settings) -> int:
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="incident-agent", description=__doc__)
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--trace-console", action="store_true", help="print OpenTelemetry spans to stderr")
     sub = p.add_subparsers(dest="command", required=True)
 
