@@ -90,8 +90,12 @@ incident-agent investigate --incident payflow-20261128-021500   # investigate ag
 incident-agent investigate -t payflow --question "Refunds got slow after lunch, why?"
 ```
 
-`approve` records who approved which action; it does not run anything. `watch` also resolves an incident by
-itself after `--resolve-after` healthy cycles (default 3). Set `NOTIFY_WEBHOOK_URL` to post openings,
+`approve` records the reviewer, the report version and a copy of the proposed action. Use the approval command in the
+report to pin the version you reviewed. After a second investigation, the CLI requires its `--report-version`.
+Earlier approvals remain in the incident history. A person applies the approved action.
+
+`watch` resolves an incident after `--resolve-after` consecutive healthy cycles (default 3). A skipped check or an
+empty verification interrupts the streak. Set `NOTIFY_WEBHOOK_URL` to post openings,
 investigation summaries and resolutions to Slack or any webhook that takes `{"text": ...}`.
 
 ### Cost controls

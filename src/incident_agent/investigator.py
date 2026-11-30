@@ -9,12 +9,14 @@ from typing import Any
 
 from opentelemetry import trace
 from strands import Agent
+from strands.hooks import AfterToolCallEvent
 from strands.models import CacheConfig, Model
 from strands.types.agent import Limits
 from strands.types.exceptions import StructuredOutputException
 
 from .config import Settings, TargetConfig
 from .models import Incident
+from .redaction import redact
 from .report import RcaReport
 from .tools import EvidenceContext, build_tools
 
@@ -95,11 +97,13 @@ def build_model(settings: Settings, model_id: str | None = None) -> Model:
 
 
 def system_prompt(target: TargetConfig) -> str:
-    return SYSTEM_PROMPT.format(
-        name=target.name,
-        description=target.description.strip(),
-        context=target.context.strip(),
-        http_allow=", ".join(target.http_allow) or "nothing (http_get is disabled for this target)",
+    return redact(
+        SYSTEM_PROMPT.format(
+            name=target.name,
+            description=target.description.strip(),
+            context=target.context.strip(),
+            http_allow=", ".join(target.http_allow) or "nothing (http_get is disabled for this target)",
+        )
     )
 
 
@@ -169,7 +173,16 @@ class Investigator:
             trace_attributes={"incident.id": incident.id, "incident.target": incident.target},
         )
         investigation = Investigation(report=None, model_id=model_id)
-        prompt = incident_prompt(incident, ctx.clock.now().isoformat())
+
+        def scrub_error(event: AfterToolCallEvent[Agent]) -> None:
+            # SDK-generated errors bypass the tool's normal return path.
+            if event.result["status"] == "error":
+                for block in event.result["content"]:
+                    if "text" in block:
+                        block["text"] = ctx.clip(block["text"])
+
+        agent.hooks.add_callback(AfterToolCallEvent, scrub_error)
+        prompt = ctx.clip(incident_prompt(incident, ctx.clock.now().isoformat()))
         try:
             result = agent(prompt, structured_output_model=RcaReport, limits=Limits(turns=MAX_TURNS))
             if result.stop_reason == "limit_turns":

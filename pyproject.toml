@@ -20,6 +20,7 @@ classifiers = [
 ]
 dependencies = [
   "strands-agents[anthropic,otel]==1.68.0",
+  "filelock>=3.16,<4",
   "httpx>=0.28,<1",
   "pydantic>=2.9,<3",
   "PyYAML>=6,<7",

@@ -9,7 +9,6 @@ import sys
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
-from pathlib import Path
 
 from . import __version__, service, telemetry
 from .config import Settings, TargetConfig, load_target
@@ -31,6 +30,13 @@ def _non_negative(text: str) -> int:
     value = int(text)
     if value < 0:
         raise argparse.ArgumentTypeError("must be 0 or more")
+    return value
+
+
+def _positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
     return value
 
 
@@ -88,9 +94,10 @@ def cmd_watch(args: argparse.Namespace, settings: Settings) -> int:
             except Exception as error:  # noqa: BLE001 - one broken target must not stop the others
                 print(f"{target.name}: cycle failed: {type(error).__name__}: {error}", file=sys.stderr)
                 continue
-            failing = sum(not r.ok for r in results)
+            passing = sum(r.ok and not r.skipped for r in results)
+            skipped = sum(r.skipped for r in results)
             stamp = datetime.now(UTC).strftime("%H:%M:%S")
-            print(f"{stamp} {target.name}: {len(results) - failing}/{len(results)} checks pass", file=sys.stderr)
+            print(f"{stamp} {target.name}: {passing}/{len(results)} checks pass, {skipped} skipped", file=sys.stderr)
         if args.once:
             return 0
         time.sleep(args.interval)
@@ -149,19 +156,26 @@ def cmd_list(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def cmd_show(args: argparse.Namespace, settings: Settings) -> int:
-    incident = IncidentStore(settings.state_dir).get(args.incident)
-    path = Path(incident.report_path) if incident.report_path else None
-    if path and path.is_file():
-        print(path.read_text(encoding="utf-8"))
-    else:
-        print(incident.model_dump_json(indent=2))
+    store = IncidentStore(settings.state_dir)
+    with store.transaction():
+        report = service.show_report(store.get(args.incident))
+    print(report)
     return 0
 
 
 def cmd_approve(args: argparse.Namespace, settings: Settings) -> int:
     store = IncidentStore(settings.state_dir)
     incident = store.get(args.incident)
-    service.approve(settings, store, incident, args.action, args.by, args.note or "", datetime.now(UTC))
+    service.approve(
+        settings,
+        store,
+        incident,
+        args.action,
+        args.by,
+        args.note or "",
+        datetime.now(UTC),
+        report_version=args.report_version,
+    )
     print(
         f"recorded: action {args.action} of {incident.id} approved by {args.by}. Apply it, then run "
         f"`incident-agent verify {incident.id}`."
@@ -178,13 +192,12 @@ def cmd_verify(args: argparse.Namespace, settings: Settings) -> int:
         incident = store.get(args.incident)
         healthy = service.verify(settings, store, runtime, incident)
         healthy_rounds = healthy_rounds + 1 if healthy else 0
-        state = "healthy" if healthy else "still failing: " + "; ".join(incident.verifications[-1].failing)
-        print(f"round {round_}/{args.rounds}: {state}")
+        print(f"round {round_}/{args.rounds}: {incident.verifications[-1].description}")
         if round_ < args.rounds:
             time.sleep(args.interval)
-    if healthy_rounds == args.rounds:
-        store.resolve(store.get(args.incident), datetime.now(UTC))
-        service.write_report(settings, store.get(args.incident), None)
+    if healthy_rounds == args.rounds and service.resolve_if_healthy(
+        settings, store, incident.id, args.rounds, datetime.now(UTC)
+    ):
         print(f"{incident.id} resolved")
         return 0
     return 1
@@ -213,7 +226,9 @@ def parser() -> argparse.ArgumentParser:
     w = sub.add_parser("watch", help="run checks on a loop; open, investigate and resolve incidents")
     targets(w)
     w.add_argument("--interval", type=int, default=60, help="seconds between cycles")
-    w.add_argument("--resolve-after", type=int, default=3, help="healthy cycles in a row that resolve an incident")
+    w.add_argument(
+        "--resolve-after", type=_positive, default=3, help="healthy cycles in a row that resolve an incident"
+    )
     w.add_argument("--no-investigate", action="store_true", help="open incidents without calling a model")
     w.add_argument(
         "--cooldown-minutes",
@@ -254,11 +269,12 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--action", type=int, required=True)
     a.add_argument("--by", required=True)
     a.add_argument("--note")
+    a.add_argument("--report-version", help="approve the exact report you reviewed (required after re-investigation)")
     a.set_defaults(func=cmd_approve)
 
     v = sub.add_parser("verify", help="re-run the checks after a fix; resolve when every round is healthy")
     v.add_argument("incident")
-    v.add_argument("--rounds", type=int, default=3)
+    v.add_argument("--rounds", type=_positive, default=3)
     v.add_argument("--interval", type=int, default=30)
     v.set_defaults(func=cmd_verify)
     return p

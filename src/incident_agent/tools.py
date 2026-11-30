@@ -10,6 +10,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
+from functools import wraps
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -38,9 +39,11 @@ class EvidenceContext:
 
     def clip(self, text: str) -> str:
         text = redact(text)
-        if len(text) <= self.max_chars:
+        limit = max(0, self.max_chars)
+        if len(text) <= limit:
             return text
-        return text[: self.max_chars] + f"\n…[truncated {len(text) - self.max_chars} chars; narrow the query]"
+        marker = "\n…[truncated; narrow the query]"[:limit]
+        return text[: limit - len(marker)] + marker
 
     def records(self, minutes: int, service: str = "") -> list[LogRecord]:
         if self.logs is None:
@@ -54,7 +57,14 @@ class EvidenceContext:
 def build_tools(ctx: EvidenceContext) -> list[Any]:
     """The tools for one investigation, bound to its target and clock."""
 
-    @tool
+    def evidence_tool[**P](function: Callable[P, str]) -> Any:
+        @wraps(function)
+        def run(*args: P.args, **kwargs: P.kwargs) -> str:
+            return ctx.clip(function(*args, **kwargs))
+
+        return tool(run)
+
+    @evidence_tool
     def run_checks() -> str:
         """Run every health check configured for this system now and report which pass and which fail.
 
@@ -67,9 +77,9 @@ def build_tools(ctx: EvidenceContext) -> list[Any]:
             mark = "SKIP" if r.skipped else "PASS" if r.ok else "FAIL"
             lines.append(f"{mark} {r.check}{where}: {r.summary}")
             lines += [f"    {d}" for d in r.details[:5]]
-        return ctx.clip("\n".join(lines) or "no checks configured")
+        return "\n".join(lines) or "no checks configured"
 
-    @tool
+    @evidence_tool
     def error_summary(minutes: int = 30) -> str:
         """Count log lines per service and level, and group the errors and warnings by message.
 
@@ -99,9 +109,9 @@ def build_tools(ctx: EvidenceContext) -> list[Any]:
                 f"    first {hits[0].time.isoformat()}, last {hits[-1].time.isoformat()}"
                 + (f", traceIds {', '.join(traces)}" if traces else "")
             )
-        return ctx.clip("\n".join(out))
+        return "\n".join(out)
 
-    @tool
+    @evidence_tool
     def search_logs(query: str = "", service: str = "", level: str = "", minutes: int = 30, limit: int = 40) -> str:
         """Search the system's logs. Returns matching lines oldest first, with stack traces attached.
 
@@ -129,9 +139,9 @@ def build_tools(ctx: EvidenceContext) -> list[Any]:
             return "no matching log lines"
         shown = hits[-max(1, min(limit, 200)) :]
         header = f"{len(hits)} matching lines" + (f", showing the last {len(shown)}" if len(shown) < len(hits) else "")
-        return ctx.clip(header + "\n" + "\n".join(r.render(1500) for r in shown))
+        return header + "\n" + "\n".join(r.render(1500) for r in shown)
 
-    @tool
+    @evidence_tool
     def get_trace(trace_id: str, minutes: int = 360) -> str:
         """Follow one request across every service by its trace ID (X-Trace-Id, or agentic-rag's requestId),
         and fetch the audit trail recorded for it where the system has one.
@@ -151,9 +161,9 @@ def build_tools(ctx: EvidenceContext) -> list[Any]:
             url = template.replace("{trace_id}", trace_id)
             out.append(f"\nGET {url}")
             out.append(_get(ctx, url))
-        return ctx.clip("\n".join(out))
+        return "\n".join(out)
 
-    @tool
+    @evidence_tool
     def http_get(url: str) -> str:
         """Read a JSON or text endpoint of the system, e.g. a health, metrics, payment or audit endpoint.
 
@@ -165,9 +175,9 @@ def build_tools(ctx: EvidenceContext) -> list[Any]:
         if not _allowed(url, ctx.target.http_allow):
             allowed = ", ".join(ctx.target.http_allow) or "none"
             return f"not allowed: {url}. Allowed prefixes: {allowed}"
-        return ctx.clip(_get(ctx, url))
+        return _get(ctx, url)
 
-    @tool
+    @evidence_tool
     def recent_changes(hours: int = 72) -> str:
         """List the commits in the system's repository in the last few hours, with the files each one changed.
 
@@ -180,11 +190,11 @@ def build_tools(ctx: EvidenceContext) -> list[Any]:
             return "no repository configured for this target"
         now = ctx.clock.now()
         try:
-            return ctx.clip(f"HEAD: {ctx.repo.head()}\n\n" + ctx.repo.recent_changes(now - timedelta(hours=hours), now))
+            return f"HEAD: {ctx.repo.head()}\n\n" + ctx.repo.recent_changes(now - timedelta(hours=hours), now)
         except RepoError as error:
             return f"git failed: {error}"
 
-    @tool
+    @evidence_tool
     def show_commit(ref: str) -> str:
         """Show one commit's message and diff.
 
@@ -194,11 +204,11 @@ def build_tools(ctx: EvidenceContext) -> list[Any]:
         if ctx.repo is None:
             return "no repository configured for this target"
         try:
-            return ctx.clip(ctx.repo.show_commit(ref))
+            return ctx.repo.show_commit(ref)
         except RepoError as error:
             return f"git failed: {error}"
 
-    @tool
+    @evidence_tool
     def search_code(pattern: str, path_glob: str = "") -> str:
         """Search the system's source code with an extended regular expression (git grep).
 
@@ -211,11 +221,11 @@ def build_tools(ctx: EvidenceContext) -> list[Any]:
         if ctx.repo is None:
             return "no repository configured for this target"
         try:
-            return ctx.clip(ctx.repo.search(pattern, path_glob or None))
+            return ctx.repo.search(pattern, path_glob or None)
         except RepoError as error:
             return f"search failed: {error}"
 
-    @tool
+    @evidence_tool
     def read_file(path: str, start_line: int = 1, end_line: int = 0) -> str:
         """Read part of a file in the system's repository, with line numbers.
 
@@ -227,11 +237,13 @@ def build_tools(ctx: EvidenceContext) -> list[Any]:
         if ctx.repo is None:
             return "no repository configured for this target"
         try:
-            return ctx.clip(ctx.repo.read(path, start_line, end_line or None))
+            return ctx.repo.read(path, start_line, end_line or None)
+        except OSError as error:
+            return f"cannot read {path!r}: {error.strerror or type(error).__name__}"
         except RepoError as error:
             return f"cannot read: {error}"
 
-    @tool
+    @evidence_tool
     def list_runbooks() -> str:
         """List the runbooks written for this system: known failure modes and how responders handle them."""
         names = _runbooks(ctx)
@@ -243,7 +255,7 @@ def build_tools(ctx: EvidenceContext) -> list[Any]:
             out.append(f"- {name}: {first.lstrip('# ').strip()}")
         return "\n".join(out)
 
-    @tool
+    @evidence_tool
     def read_runbook(name: str) -> str:
         """Read one runbook by the name list_runbooks gives.
 
@@ -253,7 +265,7 @@ def build_tools(ctx: EvidenceContext) -> list[Any]:
         path = _runbooks(ctx).get(name)
         if path is None:
             return f"no runbook named {name!r}; call list_runbooks"
-        return ctx.clip(path.read_text(encoding="utf-8"))
+        return path.read_text(encoding="utf-8")
 
     return [
         run_checks,
@@ -292,4 +304,4 @@ def _get(ctx: EvidenceContext, url: str) -> str:
         response = ctx.http.get(url)
     except httpx.HTTPError as error:
         return f"request failed: {type(error).__name__}: {error}"
-    return f"HTTP {response.status_code}\n{response.text[: ctx.max_chars]}"
+    return f"HTTP {response.status_code}\n{response.text}"
