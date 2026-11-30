@@ -204,6 +204,97 @@ def test_audit_preserves_a_known_signal_when_a_later_page_fails() -> None:
     assert "503" in result.summary and any("p1" in d for d in result.details)
 
 
+def newest_first(
+    rows_for_request: Callable[[int], list[dict[str, Any]]], requests: list[str]
+) -> Callable[[httpx.Request], httpx.Response]:
+    """A PayFlow list endpoint whose rows (newest first) can change between requests."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.params["page"])
+        rows = rows_for_request(len(requests))
+        page, size = int(request.url.params["page"]), int(request.url.params["size"])
+        return httpx.Response(200, json={"data": rows[(page - 1) * size : page * size], "total": len(rows)})
+
+    return handler
+
+
+def payment(payment_id: str, status: str, created_at: str) -> dict[str, Any]:
+    return {"payment_id": payment_id, "status": status, "created_at": created_at}
+
+
+def test_stuck_payments_reads_at_most_max_pages() -> None:
+    history = [payment(f"c{n}", "COMPLETED", "2026-11-27T00:00:00Z") for n in range(5000)]
+    requests: list[str] = []
+    check = StuckPaymentsCheck(type="payflow_stuck_payments", url="http://g/payments", max_pages=3)
+    (result,) = runner([check], newest_first(lambda _: history, requests)).run_all()
+    assert requests == ["1", "2", "3"]
+    # The payments not read may be stuck, so the check can neither pass nor open an incident.
+    assert result.skipped and result.ok
+    assert "5000 entries" in result.summary and "max_pages=3" in result.summary
+
+    stuck = [payment(f"s{n}", "PENDING", "2026-11-28T01:00:00Z") for n in range(2)]
+    check.threshold = 2
+    (result,) = runner([check], newest_first(lambda _: stuck + history, [])).run_all()
+    assert not result.ok and not result.skipped
+    assert "2 payments" in result.summary and "incomplete scan" in result.summary
+
+
+def test_stuck_payments_counts_a_payment_pushed_onto_the_next_page_once() -> None:
+    # One stuck payment ends page 1; a new payment arrives before every later request and pushes it onto page 2.
+    older = (
+        [payment(f"c{n}", "COMPLETED", "2026-11-28T02:14:00Z") for n in range(99)]
+        + [payment("s1", "PENDING", "2026-11-28T01:00:00Z")]
+        + [payment(f"o{n}", "COMPLETED", "2026-11-27T00:00:00Z") for n in range(150)]
+    )
+
+    def rows(request: int) -> list[dict[str, Any]]:
+        return [payment(f"n{k}", "CREATED", "2026-11-28T02:14:59Z") for k in range(request - 1)] + older
+
+    check = StuckPaymentsCheck(type="payflow_stuck_payments", url="http://g/payments", threshold=2)
+    (result,) = runner([check], newest_first(rows, [])).run_all()
+    assert result.ok and not result.skipped
+    check.threshold = 1
+    (result,) = runner([check], newest_first(rows, [])).run_all()
+    assert not result.ok and "1 payments" in result.summary and len(result.details) == 1
+
+
+def test_payflow_list_growing_past_a_page_boundary_is_read_to_its_end() -> None:
+    history = [payment(f"c{n}", "COMPLETED", "2026-11-27T00:00:00Z") for n in range(300)]
+
+    def rows(request: int) -> list[dict[str, Any]]:
+        return [payment(f"n{k}", "CREATED", "2026-11-28T02:14:59Z") for k in range(5 if request > 1 else 0)] + history
+
+    requests: list[str] = []
+    check = StuckPaymentsCheck(type="payflow_stuck_payments", url="http://g/payments")
+    (result,) = runner([check], newest_first(rows, requests)).run_all()
+    assert result.ok and not result.skipped and result.summary == "no payments stuck in flight"
+    assert requests == ["1", "2", "3", "4"]
+
+
+def test_audit_counts_an_entry_pushed_onto_the_next_page_once() -> None:
+    entry = {"id": 7, "action": "RECONCILE_REQUIRED", "resourceId": "p1", "createdAt": "2026-11-28T02:00:00Z"}
+    older = [{"id": n, "action": "PAYMENT_CREATED", "createdAt": "2026-11-28T02:10:00Z"} for n in range(8, 10)]
+
+    def rows(request: int) -> list[dict[str, Any]]:
+        newer = [
+            {"id": 100 + k, "action": "PAYMENT_CREATED", "createdAt": "2026-11-28T02:14:00Z"} for k in range(request)
+        ]
+        return newer + [entry] + older
+
+    check = AuditActionsCheck(type="payflow_audit", url="http://g/audit/logs", page_size=2)
+    (result,) = runner([check], newest_first(rows, [])).run_all()
+    assert not result.ok and result.summary.startswith("1 audit entries") and len(result.details) == 1
+
+
+def test_audit_window_longer_than_max_pages_is_skipped() -> None:
+    entries = [{"id": n, "action": "PAYMENT_CREATED", "createdAt": "2026-11-28T02:14:00Z"} for n in range(50)]
+    requests: list[str] = []
+    check = AuditActionsCheck(type="payflow_audit", url="http://g/audit/logs", page_size=10, max_pages=2)
+    (result,) = runner([check], newest_first(lambda _: entries, requests)).run_all()
+    assert requests == ["1", "2"]
+    assert result.skipped and "max_pages=2" in result.summary
+
+
 @mock_aws
 def test_cloudwatch_alarms_in_alarm() -> None:
     cloudwatch = boto3.client("cloudwatch", region_name="ap-southeast-2")

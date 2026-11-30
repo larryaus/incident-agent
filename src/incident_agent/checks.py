@@ -6,6 +6,7 @@ investigator as its starting evidence.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from collections import Counter, defaultdict
@@ -30,6 +31,10 @@ from .logs import Clock, LogSource, LogSourceError, fingerprint, redact
 from .models import CheckResult, LogRecord, Severity
 
 tracer = trace.get_tracer("incident_agent.checks")
+
+
+class _ScanLimitError(Exception):
+    """A PayFlow list is longer than the check may read in one cycle."""
 
 
 class CheckRunner:
@@ -117,36 +122,42 @@ class CheckRunner:
             self._log_cache[key] = self.logs.fetch(key[0], now, services)
         return self._log_cache[key]
 
-    def _payflow_rows(self, url: str, page_size: int) -> Iterator[dict[str, Any]]:
+    def _payflow_rows(self, url: str, page_size: int, max_pages: int, id_field: str) -> Iterator[dict[str, Any]]:
+        """Yield every row of a paginated PayFlow list once, reading at most `max_pages` pages.
+
+        PayFlow lists newest first, so rows created during the scan push older rows onto later pages. Reading on to
+        the end of the list as it stands on each page, and skipping rows already seen, covers every row once.
+        """
         if page_size <= 0:
             raise ValueError("page size must be positive")
         endpoint = httpx.URL(url)
         headers = {"X-Trace-Id": f"incident-agent-{int(self.clock.now().timestamp())}"}
-        page = 1
-        last_page = 1
-        while page <= last_page:
+        seen: set[str] = set()
+        total = 0
+        for page in range(1, max_pages + 1):
             response = self.http.get(endpoint.copy_merge_params({"page": page, "size": page_size}), headers=headers)
             response.raise_for_status()
             body = response.json()
             if not isinstance(body, dict) or not isinstance(rows := body.get("data"), list):
                 raise ValueError(f"missing data list on page {page}")
-            total = body.get("total")
-            if type(total) is not int or total < 0:
+            listed = body.get("total")
+            if type(listed) is not int or listed < 0:
                 raise ValueError(f"invalid total on page {page}")
-            if page == 1:
-                # Fix the request budget at the start. A busy newest-first list can grow while we scan.
-                last_page = (total + page_size - 1) // page_size
+            total = listed
             for row in rows:
                 if not isinstance(row, dict):
                     raise ValueError(f"invalid record on page {page}")
-                yield row
+                key = row.get(id_field)
+                key = json.dumps(row, sort_keys=True, default=str) if key is None else str(key)
+                if key not in seen:
+                    seen.add(key)
+                    yield row
             offset = (page - 1) * page_size
             if len(rows) != min(page_size, max(0, total - offset)):
                 raise ValueError(f"incomplete or inconsistent data on page {page}")
             if offset + len(rows) >= total:
                 return
-            page += 1
-        raise ValueError("list grew during pagination and the last page was not read")
+        raise _ScanLimitError(f"{total} entries are more than max_pages={max_pages} pages of {page_size} hold")
 
     # ------------------------------------------------------------ checks
 
@@ -237,7 +248,7 @@ class CheckRunner:
         details: list[str] = []
         incomplete = ""
         try:
-            for payment in self._payflow_rows(check.url, check.page_size):
+            for payment in self._payflow_rows(check.url, check.page_size, check.max_pages, "payment_id"):
                 status = payment.get("status")
                 if not isinstance(status, str):
                     raise ValueError("payment is missing its status")
@@ -257,6 +268,11 @@ class CheckRunner:
                                 400,
                             )
                         )
+        except _ScanLimitError as error:
+            # Not a fault in PayFlow, but the payments not read may be stuck: the check cannot pass.
+            if count < check.threshold:
+                return self._skipped(check, f"cannot read every payment: {error}")
+            incomplete = f" (incomplete scan: {error})"
         except (httpx.HTTPError, ValueError) as error:
             if count < check.threshold:
                 return self._result(check, ok=False, summary=f"cannot list payments: {error}", severity=Severity.MEDIUM)
@@ -276,7 +292,7 @@ class CheckRunner:
         details: list[str] = []
         incomplete = ""
         try:
-            for entry in self._payflow_rows(check.url, check.page_size):
+            for entry in self._payflow_rows(check.url, check.page_size, check.max_pages, "id"):
                 at = entry.get("createdAt") or entry.get("created_at")
                 created = _iso(at)
                 if created is not None and created < cutoff:
@@ -294,6 +310,10 @@ class CheckRunner:
                                 400,
                             )
                         )
+        except _ScanLimitError as error:
+            if not count:
+                return self._skipped(check, f"cannot read the whole window: {error}")
+            incomplete = f" (incomplete scan: {error})"
         except (httpx.HTTPError, ValueError) as error:
             if not count:
                 return self._result(

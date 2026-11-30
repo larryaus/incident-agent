@@ -7,10 +7,11 @@ from pathlib import Path
 import httpx
 import pytest
 
+from incident_agent import cli
 from incident_agent.config import HttpCheck, LogErrorsCheck, LogMatchCheck, Settings, TargetConfig
 from incident_agent.incidents import IncidentStore
 from incident_agent.logs import Clock, FileLogSource
-from incident_agent.service import make_runtime, report_paths, verify, watch_cycle
+from incident_agent.service import make_runtime, report_paths, resolve_by_hand, verify, watch_cycle
 
 from .conftest import PAYFLOW_AT
 
@@ -42,6 +43,64 @@ def test_skipped_log_check_interrupts_watch_recovery(settings: Settings, tmp_pat
     assert store.get(incident.id).status == "open"
     cycle(5, source)
     assert store.get(incident.id).status == "resolved"
+
+
+def test_unreadable_logs_record_one_inconclusive_round_not_one_per_cycle(settings: Settings, tmp_path: Path) -> None:
+    target = TargetConfig(
+        name="ledger",
+        checks=[LogMatchCheck(type="log_match", name="ledger errors", pattern="ledger down", window_minutes=1)],
+    )
+    source = FileLogSource(tmp_path)
+    (tmp_path / "ledger.log").write_text(f"{PAYFLOW_AT.isoformat()} ledger down\n")
+    store = IncidentStore(settings.state_dir)
+
+    def cycle(minute: int, logs: FileLogSource | None) -> list[bool]:
+        runtime = make_runtime(target, settings, Clock(PAYFLOW_AT + timedelta(minutes=minute)), logs=logs)
+        watch_cycle(settings, store, None, runtime, resolve_after=3)
+        (incident,) = store.all()
+        return [v.healthy for v in incident.verifications]
+
+    cycle(0, source)
+    assert [cycle(minute, None) for minute in (1, 2, 3)] == [[], [], []]
+    assert cycle(4, source) == [True]
+    assert [cycle(minute, None) for minute in (5, 6, 7)] == [[True, False]] * 3
+    (incident,) = store.all()
+    assert incident.status == "open" and "inconclusive" in incident.verifications[-1].description
+
+
+def test_a_person_can_resolve_an_incident_the_checks_cannot_verify(settings: Settings) -> None:
+    check = HttpCheck(type="http", name="ledger health", url="http://ledger/health")
+    target = TargetConfig(name="ledger", checks=[check])
+    store = IncidentStore(settings.state_dir)
+    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(503))) as http:
+        watch_cycle(settings, store, None, make_runtime(target, settings, Clock(PAYFLOW_AT), http=http))
+    (incident,) = store.all()
+    target.checks = [check.model_copy(update={"name": "gateway health"})]
+    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200))) as http:
+        runtime = make_runtime(target, settings, Clock(PAYFLOW_AT), http=http)
+        for _ in range(4):
+            watch_cycle(settings, store, None, runtime, resolve_after=3)
+    assert store.get(incident.id).status == "open"
+
+    later = PAYFLOW_AT + timedelta(minutes=10)
+    resolve_by_hand(settings, store, incident.id, "alice", "check renamed to gateway health", later)
+    resolved = store.get(incident.id)
+    assert resolved.status == "resolved" and resolved.resolved_at == later
+    assert "Resolved by alice without a verified recovery: check renamed" in resolved.activity[-1].text
+    assert "check renamed to gateway health" in report_paths(settings, resolved)[0].read_text()
+    with pytest.raises(ValueError, match="already resolved"):
+        resolve_by_hand(settings, store, incident.id, "bob", "", later)
+
+
+def test_resolve_command_requires_a_name(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INCIDENT_AGENT_STATE", str(settings.state_dir))
+    monkeypatch.setenv("INCIDENT_AGENT_REPORTS", str(settings.reports_dir))
+    incident = IncidentStore(settings.state_dir).open("ledger", [], PAYFLOW_AT, question="Is the ledger healthy?")
+    with pytest.raises(SystemExit):
+        cli.main(["resolve", incident.id])
+    assert cli.main(["resolve", incident.id, "--by", "alice", "--note", "false alarm"]) == 0
+    assert IncidentStore(settings.state_dir).get(incident.id).status == "resolved"
+    assert cli.main(["resolve", incident.id, "--by", "alice"]) == 2
 
 
 @pytest.mark.parametrize(("http_status", "outcome"), [(200, "inconclusive"), (503, "still failing")])

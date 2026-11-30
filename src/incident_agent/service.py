@@ -16,7 +16,7 @@ from .config import Settings, TargetConfig
 from .incidents import IncidentStore, atomic_write_text
 from .investigator import Investigation, Investigator
 from .logs import Clock, LogSource, build_log_source
-from .models import Approval, CheckResult, Incident
+from .models import Approval, CheckResult, Incident, Verification
 from .notify import notify
 from .repo import Repo, RepoError
 from .report import RcaReport, render_markdown
@@ -249,11 +249,12 @@ def _apply_checks(
     if new:
         messages.append(f"➕ {incident.id}: new signals: " + "; ".join(f"{s.check}: {s.summary}" for s in new))
     last = incident.verifications[-1] if incident.verifications else None
-    # Record every healthy cycle (they make the streak), but a failing one only when the state flips, so a
-    # long outage does not fill the report with identical lines.
-    if not failing or (last is not None and last.healthy):
+    healthy = Verification.from_results(results, now, incident.signals).healthy
+    # Record every healthy cycle (they make the streak), but a failing or inconclusive one only when it ends a
+    # streak, so a long outage or an unreadable log source does not fill the report with identical lines.
+    if healthy or (last is not None and last.healthy):
         store.record_verification(incident, results, now)
-    if not failing and store.healthy_streak(incident) >= resolve_after:
+    if healthy and store.healthy_streak(incident) >= resolve_after:
         store.resolve(incident, now)
         messages.append(f"✅ {incident.id} resolved: {resolve_after} healthy checks in a row")
     _write(settings, store, incident)
@@ -359,6 +360,22 @@ def resolve_if_healthy(settings: Settings, store: IncidentStore, incident_id: st
             store.resolve(current, now)
             write_report(settings, current, None)
         return True
+
+
+def resolve_by_hand(
+    settings: Settings, store: IncidentStore, incident_id: str, by: str, note: str, now: datetime
+) -> Incident:
+    """A person closes an incident whose recovery the checks cannot verify, e.g. after the check that opened it
+    was renamed or removed, or while a log source stays unreadable."""
+    with store.transaction():
+        incident = store.get(incident_id)
+        if incident.status == "resolved":
+            raise ValueError(f"{incident_id} is already resolved")
+        store.note(incident, now, f"Resolved by {by} without a verified recovery" + (f": {note}" if note else "."))
+        store.resolve(incident, now)
+        write_report(settings, incident, None)
+    notify(settings.webhook_url, f"✅ {incident.id} resolved by {by}" + (f": {note}" if note else ""))
+    return incident
 
 
 def _summary_line(settings: Settings, incident: Incident) -> str:

@@ -11,7 +11,7 @@ import pytest
 
 from incident_agent.config import HttpCheck, Settings
 from incident_agent.incidents import IncidentStore
-from incident_agent.investigator import Investigator
+from incident_agent.investigator import PROMPT_FIELD_CHARS, Investigator
 from incident_agent.logs import LogSourceError, fingerprint, redact
 from incident_agent.models import LogRecord
 from incident_agent.repo import Repo
@@ -84,10 +84,37 @@ def test_model_receives_bounded_redacted_prompt_and_target_context(settings: Set
     assert "Keep ledger entries immutable" in system
     assert "You cannot change anything in the system" in system
     assert "fixture-" not in prompt + system
-    assert len(prompt) <= ctx.max_chars
-    assert "detail-tail" not in prompt
+    # Each stored field is cut on its own; the prompt as a whole is not tied to the tool output limit.
+    assert "detail-tail" not in prompt and "X" * PROMPT_FIELD_CHARS + "…[truncated]" in prompt
+    assert prompt.endswith("Investigate and return the root cause analysis.")
     # Target-specific operating rules can occur at the end of the trusted configuration.
     assert "context-tail" in system
+
+
+def test_prompt_keeps_every_signal_and_the_closing_instruction(settings: Settings) -> None:
+    runtime = payflow_runtime(settings)
+    template = runtime.checks.run_all()[0]
+    signals = [
+        template.model_copy(
+            update={
+                "ok": False,
+                "check": f"check {n}",
+                "service": f"service-{n}",
+                "summary": f"failing {n}",
+                "details": [f"detail {n}.{k} " + "x" * 400 for k in range(5)],
+            }
+        )
+        for n in range(8)
+    ]
+    incident = IncidentStore(settings.state_dir).open(runtime.target.name, signals, PAYFLOW_AT)
+    model = ScriptedModel([[("tool", "RcaReport", SAMPLE_REPORT)]])
+    Investigator(settings, model_factory=lambda _: model, verbose=False).investigate(incident, runtime.evidence)
+    prompt = model.requests[0]["messages"][0]["content"][0]["text"]
+
+    assert len(prompt) > settings.max_tool_output_chars
+    assert all(f"check {n} on service-{n}" in prompt and f"detail {n}.4" in prompt for n in range(8))
+    assert prompt.endswith("Investigate and return the root cause analysis.")
+    assert "narrow the query" not in prompt
 
 
 def test_tool_lists_errors_and_denied_urls_are_redacted_and_bounded(

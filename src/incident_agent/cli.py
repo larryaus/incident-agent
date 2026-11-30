@@ -183,6 +183,13 @@ def cmd_approve(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def cmd_resolve(args: argparse.Namespace, settings: Settings) -> int:
+    store = IncidentStore(settings.state_dir)
+    incident = service.resolve_by_hand(settings, store, args.incident, args.by, args.note or "", datetime.now(UTC))
+    print(f"{incident.id} resolved by {args.by}")
+    return 0
+
+
 def cmd_verify(args: argparse.Namespace, settings: Settings) -> int:
     store = IncidentStore(settings.state_dir)
     incident = store.get(args.incident)
@@ -277,6 +284,12 @@ def parser() -> argparse.ArgumentParser:
     v.add_argument("--rounds", type=_positive, default=3)
     v.add_argument("--interval", type=int, default=30)
     v.set_defaults(func=cmd_verify)
+
+    r = sub.add_parser("resolve", help="close an incident by hand when its recovery cannot be verified")
+    r.add_argument("incident")
+    r.add_argument("--by", required=True)
+    r.add_argument("--note", help="why it is resolved, e.g. the check that opened it was renamed")
+    r.set_defaults(func=cmd_resolve)
     return p
 
 

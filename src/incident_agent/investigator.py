@@ -26,6 +26,11 @@ tracer = trace.get_tracer("incident_agent.investigator")
 # for its report from what it has if it runs out.
 MAX_TURNS = 40
 
+# The incident prompt is bounded per field, not as a whole, so every signal and the closing instruction reach the
+# model. Signals are unique per check and service, so their number is bounded by the target's configuration.
+PROMPT_FIELD_CHARS = 500
+PROMPT_QUESTION_CHARS = 2000
+
 SYSTEM_PROMPT = """\
 You are the on-call incident investigator for {name}. {description}
 
@@ -107,17 +112,23 @@ def system_prompt(target: TargetConfig) -> str:
     )
 
 
+def _field(text: str, limit: int = PROMPT_FIELD_CHARS) -> str:
+    """Redact, then cut, one piece of stored evidence for the incident prompt."""
+    text = redact(text)
+    return text if len(text) <= limit else text[:limit] + "…[truncated]"
+
+
 def incident_prompt(incident: Incident, now: str) -> str:
     lines = [f"Incident {incident.id} on {incident.target}, opened at {incident.opened_at.isoformat()}."]
     lines.append(f"Current time: {now}.")
     if incident.question:
-        lines.append(f"\nThe responder asks: {incident.question}")
+        lines.append(f"\nThe responder asks: {_field(incident.question, PROMPT_QUESTION_CHARS)}")
     if incident.signals:
         lines.append("\nSignals:")
         for s in incident.signals:
             where = f" on {s.service}" if s.service else ""
-            lines.append(f"- [{s.severity.value}] {s.check}{where} at {s.observed_at.isoformat()}: {s.summary}")
-            lines += [f"    {d}" for d in s.details[:5]]
+            lines.append(f"- [{s.severity.value}] {s.check}{where} at {s.observed_at.isoformat()}: {_field(s.summary)}")
+            lines += [f"    {_field(d)}" for d in s.details[:5]]
     else:
         lines.append("\nNo check is failing right now; investigate what the responder describes.")
     lines.append("\nInvestigate and return the root cause analysis.")
@@ -182,7 +193,7 @@ class Investigator:
                         block["text"] = ctx.clip(block["text"])
 
         agent.hooks.add_callback(AfterToolCallEvent, scrub_error)
-        prompt = ctx.clip(incident_prompt(incident, ctx.clock.now().isoformat()))
+        prompt = redact(incident_prompt(incident, ctx.clock.now().isoformat()))
         try:
             result = agent(prompt, structured_output_model=RcaReport, limits=Limits(turns=MAX_TURNS))
             if result.stop_reason == "limit_turns":
