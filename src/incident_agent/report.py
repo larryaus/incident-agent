@@ -6,11 +6,12 @@ output (no free-form dicts).
 
 from __future__ import annotations
 
+from hashlib import sha256
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from .models import Incident
+from .models import Incident, ProposedAction
 
 
 class Evidence(BaseModel):
@@ -34,15 +35,6 @@ class TimelineEvent(BaseModel):
     event: str
 
 
-class ProposedAction(BaseModel):
-    title: str
-    kind: Literal["rollback", "code_change", "config_change", "operational", "data_repair", "monitoring"]
-    description: str = Field(description="Exactly what a person would do, including commands or the diff.")
-    risk: Literal["low", "medium", "high"]
-    rollback: str = Field(description="How to undo this action if it makes things worse.")
-    files: list[str] = Field(description="Repository paths it changes; empty if none.")
-
-
 class RcaReport(BaseModel):
     title: str
     severity: Literal["SEV1", "SEV2", "SEV3", "SEV4"] = Field(
@@ -61,6 +53,10 @@ class RcaReport(BaseModel):
         description="Observable conditions that show recovery, each one a check, query or log pattern."
     )
     open_questions: list[str]
+
+    @property
+    def version(self) -> str:
+        return sha256(self.model_dump_json().encode("utf-8")).hexdigest()
 
 
 def render_markdown(incident: Incident, report: RcaReport | None, *, model: str, notes: list[str]) -> str:
@@ -94,16 +90,20 @@ def render_markdown(incident: Incident, report: RcaReport | None, *, model: str,
                 lines += [f"- ❌ `{e.source}`: {e.detail}" for e in h.contradicting_evidence]
                 lines.append("")
         if report.proposed_actions:
+            version = report.version
             lines += [
                 "## Proposed actions — awaiting human approval",
                 "",
                 "Nothing below has been done. Approve one with "
-                f"`incident-agent approve {incident.id} --action N --by <name>`, apply it yourself, then run "
+                f"`incident-agent approve {incident.id} --action N --by <name> --report-version {version}`, "
+                "apply it yourself, then run "
                 f"`incident-agent verify {incident.id}`.",
                 "",
             ]
             for n, a in enumerate(report.proposed_actions, 1):
-                approved = [x for x in incident.approvals if x.action == n]
+                approved = [
+                    x for x in incident.approvals if x.report_version == version and x.action == n and x.proposal == a
+                ]
                 badge = f" — approved by {approved[-1].approved_by}" if approved else ""
                 lines += [f"### Action {n}: {a.title}{badge}", "", f"*{a.kind}, risk {a.risk}*", "", a.description, ""]
                 if a.files:
@@ -125,17 +125,21 @@ def render_markdown(incident: Incident, report: RcaReport | None, *, model: str,
     lines.append("")
     if incident.approvals:
         lines += ["## Approvals", ""]
-        lines += [
-            f"- Action {a.action} approved by {a.approved_by} at {a.approved_at.isoformat()}"
-            + (f": {a.note}" if a.note else "")
-            for a in incident.approvals
-        ]
+        for approval in incident.approvals:
+            original = (
+                f"{approval.proposal.title} (report `{approval.report_version}`)"
+                if approval.proposal and approval.report_version
+                else "original proposal unrecorded"
+            )
+            lines.append(
+                f"- Action {approval.action} — {original}, approved by {approval.approved_by} "
+                f"at {approval.approved_at.isoformat()}" + (f": {approval.note}" if approval.note else "")
+            )
         lines.append("")
     if incident.verifications:
         lines += ["## Recovery verification", ""]
         for v in incident.verifications:
-            state = "healthy" if v.healthy else "still failing: " + "; ".join(v.failing)
-            lines.append(f"- {v.at.isoformat()}: {state}")
+            lines.append(f"- {v.at.isoformat()}: {v.description}")
         if incident.resolved_at:
             lines.append(f"- **Resolved at {incident.resolved_at.isoformat()}**")
         lines.append("")

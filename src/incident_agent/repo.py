@@ -8,6 +8,8 @@ from datetime import datetime
 from fnmatch import fnmatch
 from pathlib import Path
 
+from .redaction import redact
+
 _REF = re.compile(r"^[A-Za-z0-9][\w./~^-]{0,99}$")
 # Files that hold credentials are never read, even when they are tracked.
 _SECRET_FILES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.jks", "id_rsa*", "*.tfstate", "credentials*")
@@ -36,7 +38,7 @@ class Repo:
             raise RepoError(f"git {args[0]} timed out") from error
         # git grep exits 1 when nothing matches.
         if done.returncode not in (0, 1):
-            raise RepoError(done.stderr.strip()[:500] or f"git {args[0]} failed")
+            raise RepoError(redact(done.stderr.strip())[:500] or f"git {args[0]} failed")
         return done.stdout
 
     def head(self) -> str:
@@ -56,7 +58,21 @@ class Repo:
     def show_commit(self, ref: str) -> str:
         if not _REF.match(ref):
             raise RepoError(f"not a commit reference: {ref!r}")
-        return self._git("show", "--stat", "--patch", "--format=%H%n%an %cI%n%n%B", ref, "--")
+        commit = self._git("rev-parse", "--verify", f"{ref}^{{commit}}").strip()
+        exclusions = [f":(exclude,glob)**/{pattern}" for pattern in _SECRET_FILES]
+        # Pathspec filtering can turn a rename out of a protected file into an apparently new public file.
+        # Inspect only path metadata first and exclude both ends of those changes before requesting a patch.
+        names = self._git("show", "--format=", "--name-status", "-z", "--find-renames", commit, "--")
+        entries = iter(names.rstrip("\0").split("\0"))
+        for status in entries:
+            if not status:
+                continue
+            old = next(entries)
+            if status.startswith(("R", "C")):
+                new = next(entries)
+                if _is_secret(old) or _is_secret(new):
+                    exclusions.extend([f":(exclude,literal){old}", f":(exclude,literal){new}"])
+        return self._git("show", "--stat", "--patch", "--format=%H%n%an %cI%n%n%B", commit, "--", *exclusions)
 
     def search(self, pattern: str, path_glob: str | None = None, max_matches: int = 60) -> str:
         args = ["grep", "-n", "-I", "-E", "--max-count=10", "-e", pattern, "--"]

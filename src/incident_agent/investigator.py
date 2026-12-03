@@ -9,12 +9,14 @@ from typing import Any
 
 from opentelemetry import trace
 from strands import Agent
+from strands.hooks import AfterToolCallEvent
 from strands.models import CacheConfig, Model
 from strands.types.agent import Limits
 from strands.types.exceptions import StructuredOutputException
 
 from .config import Settings, TargetConfig
 from .models import Incident
+from .redaction import redact
 from .report import RcaReport
 from .tools import EvidenceContext, build_tools
 
@@ -23,6 +25,11 @@ tracer = trace.get_tracer("incident_agent.investigator")
 # Enough for a thorough investigation (each turn is one model call and its tool calls); the agent is asked
 # for its report from what it has if it runs out.
 MAX_TURNS = 40
+
+# The incident prompt is bounded per field, not as a whole, so every signal and the closing instruction reach the
+# model. Signals are unique per check and service, so their number is bounded by the target's configuration.
+PROMPT_FIELD_CHARS = 500
+PROMPT_QUESTION_CHARS = 2000
 
 SYSTEM_PROMPT = """\
 You are the on-call incident investigator for {name}. {description}
@@ -95,25 +102,33 @@ def build_model(settings: Settings, model_id: str | None = None) -> Model:
 
 
 def system_prompt(target: TargetConfig) -> str:
-    return SYSTEM_PROMPT.format(
-        name=target.name,
-        description=target.description.strip(),
-        context=target.context.strip(),
-        http_allow=", ".join(target.http_allow) or "nothing (http_get is disabled for this target)",
+    return redact(
+        SYSTEM_PROMPT.format(
+            name=target.name,
+            description=target.description.strip(),
+            context=target.context.strip(),
+            http_allow=", ".join(target.http_allow) or "nothing (http_get is disabled for this target)",
+        )
     )
+
+
+def _field(text: str, limit: int = PROMPT_FIELD_CHARS) -> str:
+    """Redact, then cut, one piece of stored evidence for the incident prompt."""
+    text = redact(text)
+    return text if len(text) <= limit else text[:limit] + "…[truncated]"
 
 
 def incident_prompt(incident: Incident, now: str) -> str:
     lines = [f"Incident {incident.id} on {incident.target}, opened at {incident.opened_at.isoformat()}."]
     lines.append(f"Current time: {now}.")
     if incident.question:
-        lines.append(f"\nThe responder asks: {incident.question}")
+        lines.append(f"\nThe responder asks: {_field(incident.question, PROMPT_QUESTION_CHARS)}")
     if incident.signals:
         lines.append("\nSignals:")
         for s in incident.signals:
             where = f" on {s.service}" if s.service else ""
-            lines.append(f"- [{s.severity.value}] {s.check}{where} at {s.observed_at.isoformat()}: {s.summary}")
-            lines += [f"    {d}" for d in s.details[:5]]
+            lines.append(f"- [{s.severity.value}] {s.check}{where} at {s.observed_at.isoformat()}: {_field(s.summary)}")
+            lines += [f"    {_field(d)}" for d in s.details[:5]]
     else:
         lines.append("\nNo check is failing right now; investigate what the responder describes.")
     lines.append("\nInvestigate and return the root cause analysis.")
@@ -169,7 +184,16 @@ class Investigator:
             trace_attributes={"incident.id": incident.id, "incident.target": incident.target},
         )
         investigation = Investigation(report=None, model_id=model_id)
-        prompt = incident_prompt(incident, ctx.clock.now().isoformat())
+
+        def scrub_error(event: AfterToolCallEvent[Agent]) -> None:
+            # SDK-generated errors bypass the tool's normal return path.
+            if event.result["status"] == "error":
+                for block in event.result["content"]:
+                    if "text" in block:
+                        block["text"] = ctx.clip(block["text"])
+
+        agent.hooks.add_callback(AfterToolCallEvent, scrub_error)
+        prompt = redact(incident_prompt(incident, ctx.clock.now().isoformat()))
         try:
             result = agent(prompt, structured_output_model=RcaReport, limits=Limits(turns=MAX_TURNS))
             if result.stop_reason == "limit_turns":

@@ -86,12 +86,19 @@ incident-agent show payflow-20261128-021500                # the report (also in
 incident-agent approve payflow-20261128-021500 --action 1 --by alice --note "restarting ledger"
 # ...apply the action yourself...
 incident-agent verify payflow-20261128-021500              # 3 healthy rounds 30 s apart resolve it
+incident-agent resolve payflow-20261128-021500 --by alice --note "check renamed"   # close it by hand
 incident-agent investigate --incident payflow-20261128-021500   # investigate again with fresh evidence
 incident-agent investigate -t payflow --question "Refunds got slow after lunch, why?"
 ```
 
-`approve` records who approved which action; it does not run anything. `watch` also resolves an incident by
-itself after `--resolve-after` healthy cycles (default 3). Set `NOTIFY_WEBHOOK_URL` to post openings,
+`approve` records the reviewer, the report version and a copy of the proposed action. Use the approval command in the
+report to pin the version you reviewed. After a second investigation, the CLI requires its `--report-version`.
+Earlier approvals remain in the incident history. A person applies the approved action.
+
+`watch` resolves an incident after `--resolve-after` consecutive healthy cycles (default 3). A skipped check or an
+empty verification interrupts the streak. A check that opened the incident must also pass again, so an incident
+whose check was renamed or removed, or whose logs stay unreadable, cannot recover by itself: `resolve` lets a person
+close it and records who did and why. Set `NOTIFY_WEBHOOK_URL` to post openings,
 investigation summaries and resolutions to Slack or any webhook that takes `{"text": ...}`.
 
 ### Cost controls
@@ -145,6 +152,10 @@ Targets live in `targets/*.yaml`; `${VAR:-default}` is expanded in every value.
 | `payflow_stuck_payments` | payments stay PENDING/PROCESSING longer than `older_than_minutes` |
 | `payflow_audit` | the audit log has actions that always need a person, such as `RECONCILE_REQUIRED` |
 | `cloudwatch_alarms` | CloudWatch alarms matching a prefix or names are in ALARM |
+
+The PayFlow checks page through their list (`page_size`, default 100) and read at most `max_pages` pages per cycle
+(default 20). When a list holds more than that, a check that found nothing is reported as skipped, since the rows it
+did not read may hold the problem; raise `max_pages` or narrow the URL.
 
 Log sources: `docker_compose` (local stacks), `cloudwatch` (Lambda) and `file` (replays). The parser understands
 logback with `[traceId=...]`, Spring Boot's default pattern, Python logging and uvicorn, Go's `log.Printf`, JSON

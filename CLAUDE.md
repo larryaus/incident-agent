@@ -7,7 +7,7 @@ read-only Strands agent on Claude. See README.md for usage.
 
 - `src/incident_agent/` — `config.py` (target YAML + env settings), `logs.py` (sources, parsers, redaction),
   `checks.py`, `incidents.py` (state file), `tools.py` (agent tools), `investigator.py` (Strands agent, providers,
-  refusal fallback), `report.py` (RCA schema + Markdown), `service.py` (watch / investigate / approve / verify),
+  refusal fallback), `report.py` (RCA schema + Markdown), `service.py` (watch / investigate / approve / verify / resolve),
   `cli.py`.
 - `targets/*.yaml` — one per monitored system. `context` is the system knowledge and the rules proposed actions
   must follow; keep it in sync with the target repo's own CLAUDE.md.

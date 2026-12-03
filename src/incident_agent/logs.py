@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 from .config import CloudWatchLogs, DockerComposeLogs, FileLogs, LogSourceConfig
 from .models import LogRecord
+from .redaction import redact as redact
 
 
 class Clock:
@@ -200,26 +201,11 @@ _NUMBER = re.compile(r"\b\d+\b")
 
 def fingerprint(message: str) -> str:
     """The message with its ids and numbers replaced, so repeats of one error group together."""
-    first_line = message.split("\n", 1)[0]
+    first_line = redact(message).split("\n", 1)[0]
     text = _UUID.sub("<id>", first_line)
     text = _HEX.sub("<id>", text)
     text = _NUMBER.sub("<n>", text)
     return text[:200]
-
-
-_SECRETS = [
-    (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 <redacted>"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b"), "<jwt>"),
-    (re.compile(r"(?i)\b(password|passwd|secret|api[_-]?key|token)(\s*[=:]\s*)[^\s,;&\"']+"), r"\1\2<redacted>"),
-    (re.compile(r"\b(AKIA|ASIA)[A-Z0-9]{16}\b"), "<aws-key>"),
-]
-
-
-def redact(text: str) -> str:
-    """Remove credentials before log text leaves the machine for a model API."""
-    for pattern, replacement in _SECRETS:
-        text = pattern.sub(replacement, text)
-    return text
 
 
 # ---------------------------------------------------------------- sources
@@ -243,15 +229,25 @@ class FileLogSource:
         self.zone = zone
 
     def services(self) -> list[str]:
-        return sorted(path.stem for path in self.directory.glob("*.log"))
+        try:
+            return sorted(path.stem for path in self.directory.iterdir() if path.suffix == ".log" and path.is_file())
+        except OSError as error:
+            raise LogSourceError(f"cannot list logs in {self.directory}: {error}") from error
 
     def fetch(self, since: datetime, until: datetime, services: Sequence[str] | None = None) -> list[LogRecord]:
         records: list[LogRecord] = []
-        for service in services or self.services():
+        available = self.services()
+        if not available:
+            raise LogSourceError(f"no service log files in {self.directory}")
+        for service in services or available:
+            if service not in available:
+                raise LogSourceError(f"no log file for service {service}")
             path = self.directory / f"{service}.log"
-            if path.is_file():
+            try:
                 lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-                records.extend(parse_lines(lines, service, zone=self.zone, default_time=since))
+            except OSError as error:
+                raise LogSourceError(f"cannot read {path}: {error}") from error
+            records.extend(parse_lines(lines, service, zone=self.zone, default_time=since))
         return _window(records, since, until)
 
 
@@ -307,36 +303,50 @@ class CloudWatchLogSource:
     def __init__(self, config: CloudWatchLogs, client: Any | None = None, max_events: int = 5000) -> None:
         self.config = config
         self.max_events = max_events
-        if client is None:
-            import boto3
-
-            client = boto3.client("logs", region_name=config.region)
         self.client = client
 
     def services(self) -> list[str]:
         return list(self.config.log_groups)
 
     def fetch(self, since: datetime, until: datetime, services: Sequence[str] | None = None) -> list[LogRecord]:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        try:
+            if self.client is None:
+                import boto3
+
+                self.client = boto3.client("logs", region_name=self.config.region)
+            return self._fetch(self.client, since, until, services or self.services())
+        except (BotoCoreError, ClientError) as error:
+            raise LogSourceError(f"cannot read CloudWatch logs: {error}") from error
+
+    def _fetch(self, client: Any, since: datetime, until: datetime, services: Sequence[str]) -> list[LogRecord]:
         records: list[LogRecord] = []
-        for service in services or self.services():
+        if not services:
+            raise LogSourceError("no CloudWatch log groups configured")
+        for service in services:
             group = self.config.log_groups.get(service)
-            if not group:  # an unset ${VAR} leaves the name empty
-                continue
+            if not group:
+                raise LogSourceError(f"no CloudWatch log group configured for {service}")
             kwargs: dict[str, Any] = {
                 "logGroupName": group,
                 "startTime": int(since.timestamp() * 1000),
                 "endTime": int(until.timestamp() * 1000),
             }
             fetched = 0
+            tokens: set[str] = set()
             while fetched < self.max_events:
-                page = self.client.filter_log_events(**kwargs)
+                page = client.filter_log_events(**kwargs)
                 for event in page.get("events", []):
                     at = datetime.fromtimestamp(event["timestamp"] / 1000, UTC)
                     records.extend(parse_lines([event["message"]], service, default_time=at))
                     fetched += 1
                 token = page.get("nextToken")
-                if not token or not page.get("events"):
+                if not token:
                     break
+                if token in tokens:
+                    raise LogSourceError(f"CloudWatch repeated a pagination token for {service}")
+                tokens.add(token)
                 kwargs["nextToken"] = token
         return _window(records, since, until)
 

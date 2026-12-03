@@ -6,10 +6,11 @@ investigator as its starting evidence.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -32,6 +33,10 @@ from .models import CheckResult, LogRecord, Severity
 tracer = trace.get_tracer("incident_agent.checks")
 
 
+class _ScanLimitError(Exception):
+    """A PayFlow list is longer than the check may read in one cycle."""
+
+
 class CheckRunner:
     """Runs a target's checks. One instance per target; the HTTP client and log source are injectable."""
 
@@ -49,7 +54,7 @@ class CheckRunner:
         self.logs = logs
         self.http = http or httpx.Client(timeout=5.0, follow_redirects=False)
         self._cloudwatch_factory = cloudwatch
-        self._log_cache: dict[tuple[datetime, datetime], list[LogRecord]] = {}
+        self._log_cache: dict[tuple[datetime, datetime, tuple[str, ...]], list[LogRecord]] = {}
 
     # ------------------------------------------------------------ running
 
@@ -79,12 +84,13 @@ class CheckRunner:
                 return [self._audit(check)]
             return [self._cloudwatch_alarms(check)]
         except LogSourceError as error:
-            # A log source that cannot be read is not an incident in the system, so it does not fail the
-            # check; it is reported so the operator can fix the watcher.
-            skipped = self._result(check, ok=True, summary=f"skipped: {error}", severity=Severity.LOW)
-            return [skipped.model_copy(update={"skipped": True})]
+            return [self._skipped(check, str(error))]
 
     # ------------------------------------------------------------ helpers
+
+    def _skipped(self, check: Check, reason: str) -> CheckResult:
+        skipped = self._result(check, ok=True, summary=f"skipped: {reason}", severity=Severity.LOW)
+        return skipped.model_copy(update={"skipped": True})
 
     def _result(
         self,
@@ -102,7 +108,7 @@ class CheckRunner:
             ok=ok,
             severity=severity or check.severity,
             service=service or getattr(check, "service", None),
-            summary=summary,
+            summary=redact(summary),
             details=[redact(d) for d in details],
             observed_at=self.clock.now(),
         )
@@ -111,16 +117,47 @@ class CheckRunner:
         if self.logs is None:
             raise LogSourceError(f"target {self.target.name} has no log source configured")
         now = self.clock.now()
-        window = (now - timedelta(minutes=minutes), now)
-        if window not in self._log_cache:
-            self._log_cache[window] = self.logs.fetch(*window)
-        records = self._log_cache[window]
-        return [r for r in records if services is None or r.service in services]
+        key = (now - timedelta(minutes=minutes), now, tuple(services or ()))
+        if key not in self._log_cache:
+            self._log_cache[key] = self.logs.fetch(key[0], now, services)
+        return self._log_cache[key]
 
-    def _get_json(self, url: str) -> Any:
-        response = self.http.get(url, headers={"X-Trace-Id": f"incident-agent-{int(time.time())}"})
-        response.raise_for_status()
-        return response.json()
+    def _payflow_rows(self, url: str, page_size: int, max_pages: int, id_field: str) -> Iterator[dict[str, Any]]:
+        """Yield every row of a paginated PayFlow list once, reading at most `max_pages` pages.
+
+        PayFlow lists newest first, so rows created during the scan push older rows onto later pages. Reading on to
+        the end of the list as it stands on each page, and skipping rows already seen, covers every row once.
+        """
+        if page_size <= 0:
+            raise ValueError("page size must be positive")
+        endpoint = httpx.URL(url)
+        headers = {"X-Trace-Id": f"incident-agent-{int(self.clock.now().timestamp())}"}
+        seen: set[str] = set()
+        total = 0
+        for page in range(1, max_pages + 1):
+            response = self.http.get(endpoint.copy_merge_params({"page": page, "size": page_size}), headers=headers)
+            response.raise_for_status()
+            body = response.json()
+            if not isinstance(body, dict) or not isinstance(rows := body.get("data"), list):
+                raise ValueError(f"missing data list on page {page}")
+            listed = body.get("total")
+            if type(listed) is not int or listed < 0:
+                raise ValueError(f"invalid total on page {page}")
+            total = listed
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ValueError(f"invalid record on page {page}")
+                key = row.get(id_field)
+                key = json.dumps(row, sort_keys=True, default=str) if key is None else str(key)
+                if key not in seen:
+                    seen.add(key)
+                    yield row
+            offset = (page - 1) * page_size
+            if len(rows) != min(page_size, max(0, total - offset)):
+                raise ValueError(f"incomplete or inconsistent data on page {page}")
+            if offset + len(rows) >= total:
+                return
+        raise _ScanLimitError(f"{total} entries are more than max_pages={max_pages} pages of {page_size} hold")
 
     # ------------------------------------------------------------ checks
 
@@ -152,7 +189,7 @@ class CheckRunner:
                     details.append(f"component {name}: {status} {_short(component.get('details'))}")
         if problems:
             if response.status_code >= 400 and body is None:
-                details.append(f"body: {response.text[:300]}")
+                details.append(f"body: {_short(response.text, 300)}")
             return self._result(check, ok=False, summary="; ".join(problems), details=details)
         return self._result(check, ok=True, summary=f"HTTP {response.status_code} in {latency_ms} ms")
 
@@ -164,7 +201,7 @@ class CheckRunner:
             if record.level in levels:
                 by_service[record.service].append(record)
         results: list[CheckResult] = []
-        services = check.services or sorted({r.service for r in records} | set(by_service))
+        services = check.services or (self.logs.services() if self.logs else [])
         for service in services:
             errors = by_service.get(service, [])
             if len(errors) >= check.threshold:
@@ -193,83 +230,133 @@ class CheckRunner:
         ]
         if len(hits) >= check.threshold:
             services = sorted({r.service for r in hits})
-            return self._result(
+            result = self._result(
                 check,
                 ok=False,
                 service=services[0] if len(services) == 1 else None,
                 summary=f"{len(hits)} matching lines in {check.window_minutes} min ({', '.join(services)})",
                 details=[r.render(400) for r in hits[-5:]],
             )
-        return self._result(check, ok=True, summary=f"{len(hits)} matching lines")
+        else:
+            result = self._result(check, ok=True, summary=f"{len(hits)} matching lines")
+        result.checked_services = list(check.services or (self.logs.services() if self.logs else []))
+        return result
 
     def _stuck_payments(self, check: StuckPaymentsCheck) -> CheckResult:
-        sep = "&" if "?" in check.url else "?"
-        try:
-            body = self._get_json(f"{check.url}{sep}page=1&size={check.page_size}")
-        except (httpx.HTTPError, ValueError) as error:
-            return self._result(check, ok=False, summary=f"cannot list payments: {error}", severity=Severity.MEDIUM)
         cutoff = self.clock.now() - timedelta(minutes=check.older_than_minutes)
-        stuck: list[str] = []
-        for payment in body.get("data", []) if isinstance(body, dict) else []:
-            created = _iso(payment.get("created_at"))
-            if payment.get("status") in check.statuses and created is not None and created <= cutoff:
-                stuck.append(
-                    f"{payment.get('payment_id')} {payment.get('status')} since {created.isoformat()} "
-                    f"({payment.get('from_account')} → {payment.get('to_account')}, {payment.get('amount')} cents)"
-                )
-        if len(stuck) >= check.threshold:
+        count = 0
+        details: list[str] = []
+        incomplete = ""
+        try:
+            for payment in self._payflow_rows(check.url, check.page_size, check.max_pages, "payment_id"):
+                status = payment.get("status")
+                if not isinstance(status, str):
+                    raise ValueError("payment is missing its status")
+                if status not in check.statuses:
+                    continue
+                created = _iso(payment.get("created_at"))
+                if created is None:
+                    raise ValueError("payment has an invalid created_at")
+                if created <= cutoff:
+                    count += 1
+                    if len(details) < 10:
+                        details.append(
+                            _short(
+                                f"{payment.get('payment_id')} {status} since {created.isoformat()} "
+                                f"({payment.get('from_account')} → {payment.get('to_account')}, "
+                                f"{payment.get('amount')} cents)",
+                                400,
+                            )
+                        )
+        except _ScanLimitError as error:
+            # Not a fault in PayFlow, but the payments not read may be stuck: the check cannot pass.
+            if count < check.threshold:
+                return self._skipped(check, f"cannot read every payment: {error}")
+            incomplete = f" (incomplete scan: {error})"
+        except (httpx.HTTPError, ValueError) as error:
+            if count < check.threshold:
+                return self._result(check, ok=False, summary=f"cannot list payments: {error}", severity=Severity.MEDIUM)
+            incomplete = f" (incomplete scan: {error})"
+        if count >= check.threshold:
             return self._result(
                 check,
                 ok=False,
-                summary=f"{len(stuck)} payments in {'/'.join(check.statuses)} for over {check.older_than_minutes} min",
-                details=stuck[:10],
+                summary=f"{count} payments in {'/'.join(check.statuses)} for over {check.older_than_minutes} min{incomplete}",
+                details=details,
             )
         return self._result(check, ok=True, summary="no payments stuck in flight")
 
     def _audit(self, check: AuditActionsCheck) -> CheckResult:
-        sep = "&" if "?" in check.url else "?"
-        try:
-            body = self._get_json(f"{check.url}{sep}page=1&size={check.page_size}")
-        except (httpx.HTTPError, ValueError) as error:
-            return self._result(check, ok=False, summary=f"cannot read audit log: {error}", severity=Severity.MEDIUM)
         cutoff = self.clock.now() - timedelta(minutes=check.window_minutes)
-        hits: list[str] = []
-        for entry in body.get("data", []) if isinstance(body, dict) else []:
-            created = _iso(entry.get("createdAt") or entry.get("created_at"))
-            if entry.get("action") in check.actions and (created is None or created >= cutoff):
-                hits.append(
-                    f"{entry.get('action')} {entry.get('resourceType')} {entry.get('resourceId')} "
-                    f"traceId={entry.get('traceId')} at {entry.get('createdAt')}: {entry.get('detail')}"
+        count = 0
+        details: list[str] = []
+        incomplete = ""
+        try:
+            for entry in self._payflow_rows(check.url, check.page_size, check.max_pages, "id"):
+                at = entry.get("createdAt") or entry.get("created_at")
+                created = _iso(at)
+                if created is not None and created < cutoff:
+                    break  # PayFlow orders audit entries newest first.
+                action = entry.get("action")
+                if not isinstance(action, str):
+                    raise ValueError("audit entry is missing its action")
+                if action in check.actions:
+                    count += 1
+                    if len(details) < 10:
+                        details.append(
+                            _short(
+                                f"{action} {entry.get('resourceType')} {entry.get('resourceId')} "
+                                f"traceId={entry.get('traceId')} at {at}: {entry.get('detail')}",
+                                400,
+                            )
+                        )
+        except _ScanLimitError as error:
+            if not count:
+                return self._skipped(check, f"cannot read the whole window: {error}")
+            incomplete = f" (incomplete scan: {error})"
+        except (httpx.HTTPError, ValueError) as error:
+            if not count:
+                return self._result(
+                    check, ok=False, summary=f"cannot read audit log: {error}", severity=Severity.MEDIUM
                 )
-        if hits:
+            incomplete = f" (incomplete scan: {error})"
+        if count:
             return self._result(
                 check,
                 ok=False,
-                summary=f"{len(hits)} audit entries need a person ({', '.join(check.actions)})",
-                details=hits[:10],
+                summary=f"{count} audit entries need a person ({', '.join(check.actions)}){incomplete}",
+                details=details,
             )
         return self._result(check, ok=True, summary="no audit entries need a person")
 
     def _cloudwatch_alarms(self, check: CloudWatchAlarmsCheck) -> CheckResult:
-        client = self._cloudwatch(check.region)
+        from botocore.exceptions import BotoCoreError, ClientError
+
         kwargs: dict[str, Any] = {"StateValue": "ALARM", "AlarmTypes": ["MetricAlarm", "CompositeAlarm"]}
         if check.alarm_names:
             kwargs["AlarmNames"] = check.alarm_names
         elif check.alarm_name_prefix:
             kwargs["AlarmNamePrefix"] = check.alarm_name_prefix
         alarms: list[dict[str, Any]] = []
-        for page in client.get_paginator("describe_alarms").paginate(**kwargs):
-            alarms.extend(page.get("MetricAlarms", []))
-            alarms.extend(page.get("CompositeAlarms", []))
+        incomplete = ""
+        try:
+            client = self._cloudwatch(check.region)
+            for page in client.get_paginator("describe_alarms").paginate(**kwargs):
+                alarms.extend(page.get("MetricAlarms", []))
+                alarms.extend(page.get("CompositeAlarms", []))
+        except (BotoCoreError, ClientError) as error:
+            if not alarms:
+                return self._skipped(check, f"cannot read CloudWatch alarms: {error}")
+            incomplete = f" (incomplete scan: {error})"
         if alarms:
             details = [
-                f"{a['AlarmName']} since {a.get('StateUpdatedTimestamp')}: {a.get('StateReason', '')[:300]}"
+                f"{a['AlarmName']} since {a.get('StateUpdatedTimestamp')}: {_short(a.get('StateReason', ''), 300)}"
                 for a in alarms
             ]
             return self._result(
                 check,
                 ok=False,
-                summary=f"{len(alarms)} alarm(s) in ALARM: {', '.join(a['AlarmName'] for a in alarms[:5])}",
+                summary=f"{len(alarms)} alarm(s) in ALARM: {', '.join(a['AlarmName'] for a in alarms[:5])}{incomplete}",
                 details=details,
             )
         return self._result(check, ok=True, summary="no alarms in ALARM")
@@ -291,7 +378,7 @@ def _matches(actual: Any, expected: Any) -> bool:
 
 
 def _short(value: Any, limit: int = 200) -> str:
-    text = str(value)
+    text = redact(str(value))
     return text if len(text) <= limit else text[:limit] + "…"
 
 

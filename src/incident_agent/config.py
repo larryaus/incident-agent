@@ -66,6 +66,8 @@ class StuckPaymentsCheck(BaseModel):
     older_than_minutes: int = 5
     threshold: int = 1
     page_size: int = 100
+    # The list has no status filter, so a long payment history is cut off here rather than read every cycle.
+    max_pages: int = Field(default=20, ge=1)
     severity: Severity = Severity.HIGH
 
 
@@ -79,6 +81,7 @@ class AuditActionsCheck(BaseModel):
     actions: list[str] = Field(default_factory=lambda: ["RECONCILE_REQUIRED"])
     window_minutes: int = 60
     page_size: int = 100
+    max_pages: int = Field(default=20, ge=1)
     severity: Severity = Severity.CRITICAL
 
 
